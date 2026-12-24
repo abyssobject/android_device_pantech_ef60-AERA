@@ -1,0 +1,4 @@
+kernel source: github.com/abyssobject/android_kernel_pantech_ef60, branch rising-17/7.x
+kernel commit: 5a5a7600da62206b4b5a4e55fa2cf5b995901f9e (RisingOS 17 release prebuilt, no diagnostic code)
+zImage sha256: 6e68f62e4362c2893171264a609973c89ce3b1c4a66bcdb4bf5bb00e885cf418
+dt.img sha256: 7e7c02e0e0062390eeba4c339a4a1c4e51cc7048dcc7bf5778b60f2585950c19
