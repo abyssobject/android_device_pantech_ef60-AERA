@@ -89,6 +89,10 @@ TW_THEME := portrait_hdpi
 TW_DEVICE_VERSION := ef60
 TW_EXTRA_LANGUAGES := true
 TW_DEFAULT_LANGUAGE := en
+# AERA's own interface reads these names, not the TW_ ones above (which only
+# install the fallback fonts). Without them it is built with English only.
+AERA_DEFAULT_LANGUAGE := en
+AERA_EXTRA_LANGUAGES := true
 TW_BRIGHTNESS_PATH := "/sys/class/backlight/fd922800.dsi.0/brightness"
 TW_MAX_BRIGHTNESS := 216
 TW_DEFAULT_BRIGHTNESS := 108
