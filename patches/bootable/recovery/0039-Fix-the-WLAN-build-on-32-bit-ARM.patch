@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: ef60-port <ef60-port@localhost>
 Date: Fri, 25 Dec 2026 18:37:43 +0900
-Subject: [PATCH 39/49] Fix the WLAN build on 32-bit ARM
+Subject: [PATCH 39/50] Fix the WLAN build on 32-bit ARM
 
 - pc_storage.cpp: the FUSE headers declare 64-bit loff_t offsets, off_t is 32 bits here (the file defines _FILE_OFFSET_BITS after the system headers).
 - nas/native/deadline.c: socklen_t is signed in 32-bit bionic (-Werror,-Wsign-compare).

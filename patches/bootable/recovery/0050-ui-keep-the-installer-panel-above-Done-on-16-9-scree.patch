@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Sat, 26 Dec 2026 03:23:56 +0900
+Subject: [PATCH 50/50] ui: keep the installer panel above Done on 16:9 screens
+
+On a 1440x2560 logical screen the full installer panel reaches under the
+Done / Cancel sideload button, which covered View technical details. Fit
+the panel (and its stage rows) above the footer; taller screens are
+unchanged.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ aeraui/scenes/operation_scene.cpp | 28 +++++++++++++++++++++++++---
+ 1 file changed, 25 insertions(+), 3 deletions(-)
+
+diff --git a/aeraui/scenes/operation_scene.cpp b/aeraui/scenes/operation_scene.cpp
+index 7fa8557..869751a 100644
+--- a/aeraui/scenes/operation_scene.cpp
++++ b/aeraui/scenes/operation_scene.cpp
+@@ -180,6 +180,9 @@ void StartIndeterminateProgress(lv_obj_t *target) {
+   lv_anim_start(&pulse);
+ }
+ 
++// Portrait Done / Cancel button (150, raised 130) and the gap above it.
++constexpr int kFooterHeight = 130 + 150 + 36;
++
+ constexpr const char *kRomInstallerStepTitles[4] = {
+     "Boot partitions", "Device firmware", "Super image", "Finishing up"};
+ 
+@@ -521,6 +524,17 @@ void ReflowOperationHeader(const OperationScene &scene) {
+   lv_obj_set_y(scene.destination, 650 + extra);
+   lv_obj_set_height(card, (landscape ? 850 : 756) + extra);
+   if (!landscape) lv_obj_set_y(scene.activity_panel, 1230 + extra);
++  // A taller header must not push the installer panel back under the footer.
++  if (!landscape && scene.steps[0] && scene.details) {
++    auto *screen = lv_obj_get_parent(card);
++    const int available = static_cast<int>(lv_obj_get_height(screen)) -
++        kFooterHeight - (1230 + extra);
++    if (available < static_cast<int>(lv_obj_get_style_height(
++            scene.activity_panel, LV_PART_MAIN))) {
++      lv_obj_set_height(scene.activity_panel, available);
++      lv_obj_set_y(scene.details, available - 200);
++    }
++  }
+   if (scene.payload_parallel && scene.payload_list && scene.details) {
+     auto *screen = lv_obj_get_parent(card);
+     lv_obj_update_layout(screen);
+@@ -694,8 +708,14 @@ OperationScene BuildJobScene(lv_obj_t *screen, const JobRequest &request,
+   lv_label_set_long_mode(result.destination, LV_LABEL_LONG_DOT);
+ 
+   const int activity_y = landscape ? 340 : 1230;
++  // A 16:9 screen ends before the full installer panel does, which would put
++  // its "View technical details" button underneath Done or Cancel sideload.
++  lv_obj_update_layout(screen);
++  const int footer_top = static_cast<int>(lv_obj_get_height(screen)) -
++      kFooterHeight;
++  const bool fitted = installer && !landscape && activity_y + 1230 > footer_top;
+   const int activity_height = installer
+-      ? (landscape ? 850 : 1230)
++      ? (landscape ? 850 : fitted ? footer_top - activity_y : 1230)
+       : (landscape ? 850 : result.payload_parallel ? 1120 : 600);
+   auto *activity_card = lv_obj_create(screen);
+   result.activity_panel = activity_card;
+@@ -716,7 +736,7 @@ OperationScene BuildJobScene(lv_obj_t *screen, const JobRequest &request,
+       ? (landscape ? &lv_font_montserrat_20 : &lv_font_montserrat_24)
+       : &lv_font_montserrat_32;
+   const int activity_text_height = installer
+-      ? activity_height - 150 : LV_SIZE_CONTENT;
++      ? activity_height - (fitted ? 316 : 150) : LV_SIZE_CONTENT;
+   result.activity_summary = Label(activity_card,
+       installer ? "Waiting for installer output..." :
+           "AERA is preparing the operation. Progress will appear here in plain language.",
+@@ -737,9 +757,11 @@ OperationScene BuildJobScene(lv_obj_t *screen, const JobRequest &request,
+     lv_label_set_long_mode(result.activity_summary, LV_LABEL_LONG_WRAP);
+     lv_obj_set_style_text_line_space(result.activity_summary, line_space, 0);
+ 
+-    const int row_height = landscape ? 118 : 184;
+     const int row_gap = landscape ? 12 : 18;
+     const int row_top = landscape ? 90 : 106;
++    // Fitted rows leave room for the button and for a two-line header.
++    const int row_height = landscape ? 118 : !fitted ? 184 :
++        std::min(184, (activity_height - 276 - row_top - 3 * row_gap) / 4);
+     const int row_width = activity_inner;
+     for (int i = 0; i < 4; ++i) {
+       result.steps[i] = lv_obj_create(activity_card);

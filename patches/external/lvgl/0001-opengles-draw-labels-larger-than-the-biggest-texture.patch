@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Sat, 26 Dec 2026 03:23:56 +0900
+Subject: [PATCH] opengles: draw labels larger than the biggest texture
+
+A label is rasterized whole and uploaded as one texture. A long log in the
+technical details sheet was 1120x9827 px; with GL_MAX_TEXTURE_SIZE 8192
+(Adreno 330) the upload fails and the log shows as a black rectangle.
+Rasterize only the visible part of such a label, without caching it.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ src/draw/opengles/lv_draw_opengles.c | 35 ++++++++++++++++++++++++----
+ 1 file changed, 30 insertions(+), 5 deletions(-)
+
+diff --git a/src/draw/opengles/lv_draw_opengles.c b/src/draw/opengles/lv_draw_opengles.c
+index 2f1f907..25df8a6 100644
+--- a/src/draw/opengles/lv_draw_opengles.c
++++ b/src/draw/opengles/lv_draw_opengles.c
+@@ -722,6 +722,24 @@ static void draw_from_cached_texture(lv_draw_task_t * t)
+     lv_area_t original_area = t->area;
+     lv_area_t original_real_area = t->_real_area;
+     bool gpu_scaled_image = false;
++
++    /* A long label (a log view) can be larger than the largest texture, and
++     * uploading it whole leaves a black rectangle. Rasterize only its visible
++     * part, and bypass the cache: its key does not include the scroll offset. */
++    bool oversized_label = false;
++    lv_area_t visible_area = original_real_area;
++    if(t->type == LV_DRAW_TASK_TYPE_LABEL) {
++        static GLint max_texture_size = 0;
++        if(max_texture_size == 0) GL_CALL(glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture_size));
++        if(data_to_find.w > max_texture_size || data_to_find.h > max_texture_size) {
++            if(!lv_area_intersect(&visible_area, &original_real_area, &t->clip_area)) {
++                LV_PROFILER_DRAW_END;
++                return;
++            }
++            oversized_label = true;
++            t->_real_area = visible_area;
++        }
++    }
+     if(t->type == LV_DRAW_TASK_TYPE_IMAGE) {
+         lv_draw_image_dsc_t * img_dsc = &data_to_find.draw_dsc.image;
+         if(lv_image_src_get_type(img_dsc->src) == LV_IMAGE_SRC_VARIABLE &&
+@@ -786,18 +804,23 @@ static void draw_from_cached_texture(lv_draw_task_t * t)
+      * descriptor in the cache. Restore the live task pointer immediately
+      * afterwards; the task itself is never modified. */
+     t->draw_dsc = &data_to_find.draw_dsc.base;
+-    lv_cache_entry_t * entry_cached = lv_cache_acquire_or_create(u->texture_cache, &data_to_find, u);
++    lv_cache_entry_t * entry_cached = NULL;
++    cache_data_t uncached = data_to_find;
++    bool rendered = false;
++    if(oversized_label) rendered = draw_to_texture(u, &uncached);
++    else entry_cached = lv_cache_acquire_or_create(u->texture_cache, &data_to_find, u);
+     t->draw_dsc = live_draw_dsc;
+ 
+     t->area = original_area;
+-    t->_real_area = original_real_area;
++    t->_real_area = visible_area;
+ 
+-    if(!entry_cached) {
++    if(!entry_cached && !rendered) {
++        t->_real_area = original_real_area;
+         LV_PROFILER_DRAW_END;
+         return;
+     }
+ 
+-    cache_data_t * data_cached = lv_cache_entry_get_data(entry_cached);
++    cache_data_t * data_cached = entry_cached ? lv_cache_entry_get_data(entry_cached) : &uncached;
+     unsigned int texture = data_cached->texture;
+ 
+     lv_layer_t * dest_layer = t->target_layer;
+@@ -844,7 +867,9 @@ static void draw_from_cached_texture(lv_draw_task_t * t)
+         GL_CALL(glBindFramebuffer(GL_FRAMEBUFFER, 0));
+     }
+ 
+-    lv_cache_release(u->texture_cache, entry_cached, u);
++    if(entry_cached) lv_cache_release(u->texture_cache, entry_cached, u);
++    else GL_CALL(glDeleteTextures(1, &texture));
++    t->_real_area = original_real_area;
+ 
+     /*Do not cache modifiable images as they might change in the next frame
+      *resulting in stale textures in the cache. */

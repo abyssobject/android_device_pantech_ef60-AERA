@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: abyssobject <42962665+abyssobject@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 00:49:48 +0900
-Subject: [PATCH 28/49] orscmd: refuse a command longer than the recovery reads
+Subject: [PATCH 28/50] orscmd: refuse a command longer than the recovery reads
 
 twrp joined its arguments with sprintf(command, "%s %s", command, arg)
 into a buffer of 1024 bytes: the source was the buffer itself, and a long
