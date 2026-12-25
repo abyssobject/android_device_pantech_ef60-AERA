@@ -164,6 +164,12 @@ AERA_QUICK_BACKUP_LIST := /boot;/data;
 # sold in Korea only: UTC+9
 AERA_DEFAULT_TIMEZONE := JST-9;JSTDT
 
+# Wi-Fi, PC connection and network storage. WCNSS with the mainline wcn36xx driver: nl80211.
+# recovery/root/system/bin/ef60-wlan-up.sh brings the interface up.
+AERA_ENABLE_WLAN := 1
+BOARD_WPA_SUPPLICANT_DRIVER := NL80211
+WPA_SUPPLICANT_VERSION := VER_0_8_X
+
 # SELinux stays enforcing: sepolicy/private/recovery.te lists what the recovery needs. The neverallow
 # rules of the platform say that the recovery never writes to /data, which is its purpose; they are
 # checks of the build for the ROM (CTS), and this tree builds a recovery only.
