@@ -93,6 +93,8 @@ TW_DEFAULT_LANGUAGE := en
 # install the fallback fonts). Without them it is built with English only.
 AERA_DEFAULT_LANGUAGE := en
 AERA_EXTRA_LANGUAGES := true
+# the reboot menu offers Fastbootd; without this the daemon is not in the image
+AERA_INCLUDE_FASTBOOTD := true
 TW_BRIGHTNESS_PATH := "/sys/class/backlight/fd922800.dsi.0/brightness"
 TW_MAX_BRIGHTNESS := 216
 TW_DEFAULT_BRIGHTNESS := 108
