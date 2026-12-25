@@ -146,8 +146,9 @@ RECOVERY_BINARY_SOURCE_FILES += \
 
 # AERA
 AERA_MAINTAINER := abyssobject
-# 1080x1920 panel of 5.0 inch: draw 1:1. The adaptive 1440x2560 canvas scaled by 0.75 leaves
-# everything at 87% of the physical size it has on the 6.7 inch devices the UI is drawn for.
+# the panel is 1080x1920; the UI scales the stock 1080-wide units by 4/3 (1440x2560 canvas)
+AERA_UI_ADAPTIVE_RESOLUTION := true
+AERA_SCREEN_H := 1920
 AERA_STATUS_H := 72
 AERA_STATUS_INDENT_LEFT := 48
 AERA_STATUS_INDENT_RIGHT := 48
