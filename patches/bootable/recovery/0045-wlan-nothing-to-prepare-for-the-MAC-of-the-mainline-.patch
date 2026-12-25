@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Fri, 25 Dec 2026 20:58:57 +0900
+Subject: [PATCH 45/47] wlan: nothing to prepare for the MAC of the mainline
+ wcn36xx driver
+
+It does not read WCNSS_qcom_cfg.ini, so every start logged 'stable MAC
+firmware was not prepared'. The address is already stable (from the kernel).
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ wlan.cpp | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/wlan.cpp b/wlan.cpp
+index 933a946..a65117f 100644
+--- a/wlan.cpp
++++ b/wlan.cpp
+@@ -1178,6 +1178,13 @@ bool Wlan::StartSupplicant() {
+ }
+ 
+ bool Wlan::PrepareStableMacFirmware() {
++    // The mainline wcn36xx driver takes its address from the device tree or
++    // from the board code in the kernel. It never reads WCNSS_qcom_cfg.ini, so
++    // there is nothing to prepare for it.
++    struct stat mainline_driver {};
++    if (stat("/sys/module/wcn36xx", &mainline_driver) == 0)
++        return true;
++
+     char serial_prop[PROPERTY_VALUE_MAX] = {0};
+     property_get("ro.serialno", serial_prop, "");
+     std::string serial = serial_prop;

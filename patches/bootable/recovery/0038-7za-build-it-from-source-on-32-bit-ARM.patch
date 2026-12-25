@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Fri, 25 Dec 2026 17:54:32 +0900
+Subject: [PATCH 38/47] 7za: build it from source on 32-bit ARM
+
+prebuilt/7za is an arm64 executable, so every archive operation of Files failed with Exec format error on ARM32. external/aera-7zip (upstream 7-Zip 24.09) builds it statically.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ Android.mk          | 8 ++++++--
+ prebuilt/Android.mk | 2 +-
+ 2 files changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/Android.mk b/Android.mk
+index 06e7897..8035208 100644
+--- a/Android.mk
++++ b/Android.mk
+@@ -452,8 +452,12 @@ ifeq ($(TW_USE_DMCTL), true)
+ endif
+ ifeq ($(TW_INCLUDE_7ZA), true)
+     LOCAL_CFLAGS += -DTW_INCLUDE_7ZA
+-    TWRP_REQUIRED_MODULES += \
+-        7za
++    # prebuilt/7za is an arm64 executable: 32-bit ARM builds it from external/aera-7zip
++    ifeq ($(TARGET_ARCH),arm)
++        TWRP_REQUIRED_MODULES += aera_7za.recovery
++    else
++        TWRP_REQUIRED_MODULES += 7za
++    endif
+ endif
+ ifeq ($(TW_INCLUDE_ZSTD), true)
+     LOCAL_CFLAGS += -DTW_INCLUDE_ZSTD
+diff --git a/prebuilt/Android.mk b/prebuilt/Android.mk
+index b31e879..e284556 100644
+--- a/prebuilt/Android.mk
++++ b/prebuilt/Android.mk
+@@ -551,7 +551,7 @@ ifeq ($(TW_USE_TOOLBOX), true)
+    include $(BUILD_PREBUILT)
+ endif
+ 
+-ifeq ($(TW_INCLUDE_7ZA), true)
++ifeq ($(TW_INCLUDE_7ZA)_$(filter arm,$(TARGET_ARCH)), true_)
+     include $(CLEAR_VARS)
+     LOCAL_MODULE := 7za
+     LOCAL_MODULE_TAGS := optional

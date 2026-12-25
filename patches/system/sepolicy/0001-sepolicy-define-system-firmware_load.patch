@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Fri, 25 Dec 2026 17:11:59 +0900
+Subject: [PATCH] sepolicy: define system firmware_load
+
+The kernel asks for this permission when it reads firmware for a driver.
+A policy that does not define it cannot allow it, and with an unknown
+permission being denied no driver gets its firmware. Android 17 defines it.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ private/access_vectors | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/private/access_vectors b/private/access_vectors
+index f91c1a4..54bffb7 100644
+--- a/private/access_vectors
++++ b/private/access_vectors
+@@ -376,6 +376,7 @@ class system
+ 	syslog_console
+ 	module_request
+ 	module_load
++	firmware_load
+ }
+ 
+ #

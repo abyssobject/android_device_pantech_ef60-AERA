@@ -1,0 +1,572 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Fri, 25 Dec 2026 17:35:57 +0900
+Subject: [PATCH 37/47] aeraui: GPU rendering with Mesa on a mainline DRM
+ driver
+
+Without the arm64 Adreno blobs the UI was drawn by the CPU. A mainline
+kernel drives the GPU with drm/msm and the installed ROM carries Mesa
+(freedreno): copy it and the Adreno microcode to RAM, load it in its own
+linker namespace (the ROM may be newer than the recovery), render in a
+surfaceless context into dma-bufs of the display driver.
+
+Without such a ROM, or if the GPU does not start, rendering stays in
+software as before. The result is logged as "AERA GPU:".
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ aeraui/Android.bp                   |   1 +
+ aeraui/core/gpu_renderer.cpp        | 146 ++++++++++++++++++-
+ aeraui/core/gpu_renderer.hpp        |   4 +
+ aeraui/core/mesa_runtime.cpp        | 219 ++++++++++++++++++++++++++++
+ aeraui/core/mesa_runtime.hpp        |  20 +++
+ minuitwrp/graphics_drm.cpp          |  26 ++++
+ minuitwrp/include/minuitwrp/minui.h |   5 +
+ 7 files changed, 420 insertions(+), 1 deletion(-)
+ create mode 100644 aeraui/core/mesa_runtime.cpp
+ create mode 100644 aeraui/core/mesa_runtime.hpp
+
+diff --git a/aeraui/Android.bp b/aeraui/Android.bp
+index f875084..a9b5418 100644
+--- a/aeraui/Android.bp
++++ b/aeraui/Android.bp
+@@ -85,6 +85,7 @@ cc_library_static {
+         "features/developer/kernel_settings.cpp",
+         "core/engine.cpp",
+         "core/gpu_renderer.cpp",
++        "core/mesa_runtime.cpp",
+         "core/runner.cpp",
+         "core/status_bar.cpp",
+         "scenes/mobile_data_scene.cpp",
+diff --git a/aeraui/core/gpu_renderer.cpp b/aeraui/core/gpu_renderer.cpp
+index 8481d6c..3d60989 100644
+--- a/aeraui/core/gpu_renderer.cpp
++++ b/aeraui/core/gpu_renderer.cpp
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include "gpu_renderer.hpp"
++#include "mesa_runtime.hpp"
+ 
+ #include <android/log.h>
+ #include <android/hardware_buffer.h>
+@@ -11,6 +12,7 @@
+ #include <dlfcn.h>
+ #include <unistd.h>
+ 
++#include <cstdio>
+ #include <cstring>
+ 
+ #include "drivers/opengles/glad/include/glad/egl.h"
+@@ -32,6 +34,12 @@ constexpr uint32_t Fourcc(char a, char b, char c, char d) {
+ }
+ constexpr uint32_t kDrmFormatAbgr8888 = Fourcc('A', 'B', '2', '4');
+ constexpr EGLenum kEglNativeBufferAndroid = 0x3140;
++constexpr EGLenum kEglPlatformSurfacelessMesa = 0x31DD;
++constexpr EGLenum kEglLinuxDmaBuf = 0x3270;
++constexpr EGLint kEglLinuxDrmFourcc = 0x3271;
++constexpr EGLint kEglDmaBufPlane0Fd = 0x3272;
++constexpr EGLint kEglDmaBufPlane0Offset = 0x3273;
++constexpr EGLint kEglDmaBufPlane0Pitch = 0x3274;
+ 
+ struct SymbolLoader {
+   void* library;
+@@ -65,6 +73,8 @@ using GetHardwareBufferHandle = const native_handle_t* (*)(
+ using ToNativeWindowBuffer = void* (*)(const AHardwareBuffer*);
+ using ImportScanoutBuffer = int (*)(const GRDrmBufferInfo*, gr_surface*);
+ using ReleaseScanoutBuffer = int (*)(gr_surface);
++using AllocateScanoutBuffer = int (*)(int, int, __u32, GRDrmBufferInfo*);
++using GetPlatformDisplay = void* (*)(EGLenum, void*, const intptr_t*);
+ 
+ bool HasExtension(const char* extensions, const char* wanted) {
+   if (extensions == nullptr || wanted == nullptr || *wanted == '\0')
+@@ -115,6 +125,9 @@ bool GpuRenderer::Initialize(int32_t width, int32_t height) {
+   width_ = width;
+   height_ = height;
+ 
++  if (access(kEglDriver, F_OK) != 0)
++    return InitializeMesa();
++
+   egl_library_ = dlopen(kEglDriver, RTLD_NOW | RTLD_GLOBAL);
+   if (egl_library_ == nullptr) {
+     __android_log_print(ANDROID_LOG_WARN, kLogTag,
+@@ -358,6 +371,136 @@ bool GpuRenderer::Initialize(int32_t width, int32_t height) {
+   return true;
+ }
+ 
++bool GpuRenderer::InitializeMesa() {
++  auto fail = [this](const char* reason) {
++    __android_log_print(ANDROID_LOG_WARN, kLogTag, "Mesa: %s", reason);
++    printf("AERA GPU: %s\n", reason);
++    Shutdown();
++    return false;
++  };
++  const int32_t width = width_;
++  const int32_t height = height_;
++  MesaRuntime runtime;
++  if (!LoadMesaRuntime(&runtime))
++    return fail("no Mesa runtime in the installed ROM");
++  egl_library_ = runtime.egl;
++  gles_library_ = runtime.gles;
++
++  GetPlatformDisplay get_platform_display = nullptr;
++  PFNEGLINITIALIZEPROC initialize = nullptr;
++  PFNEGLGETPROCADDRESSPROC get_proc_address = nullptr;
++  if (!LoadBootstrap(egl_library_, "eglGetPlatformDisplay", &get_platform_display) ||
++      !LoadBootstrap(egl_library_, "eglInitialize", &initialize) ||
++      !LoadBootstrap(egl_library_, "eglGetProcAddress", &get_proc_address))
++    return fail("EGL bootstrap is incomplete");
++
++  EGLDisplay display = get_platform_display(kEglPlatformSurfacelessMesa, nullptr, nullptr);
++  EGLint major = 0;
++  EGLint minor = 0;
++  if (display == EGL_NO_DISPLAY || !initialize(display, &major, &minor))
++    return fail("eglInitialize failed");
++  egl_display_ = display;
++  surfaceless_ = true;
++
++  SymbolLoader egl_loader{egl_library_, get_proc_address};
++  if (!gladLoadEGLUserPtr(display, LoadSymbol, &egl_loader) ||
++      eglBindAPI == nullptr || !eglBindAPI(EGL_OPENGL_ES_API))
++    return fail("EGL entry point loading failed");
++
++  const EGLint config_attributes[] = {
++      EGL_SURFACE_TYPE, 0,
++      EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
++      EGL_NONE,
++  };
++  EGLConfig config = nullptr;
++  EGLint config_count = 0;
++  const EGLint context_attributes[] = {
++      EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE,
++  };
++  if (!eglChooseConfig(display, config_attributes, &config, 1, &config_count) ||
++      config_count != 1)
++    return fail("no EGL config");
++  EGLContext context =
++      eglCreateContext(display, config, EGL_NO_CONTEXT, context_attributes);
++  if (context == EGL_NO_CONTEXT ||
++      !eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context))
++    return fail("context creation failed");
++  egl_context_ = context;
++
++  SymbolLoader gles_loader{gles_library_, get_proc_address};
++  if (!gladLoadGLES2UserPtr(LoadSymbol, &gles_loader))
++    return fail("GLES entry point loading failed");
++
++  const char* egl_extensions = eglQueryString(display, EGL_EXTENSIONS);
++  const char* gl_extensions =
++      reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
++  const char* renderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
++  auto image_target = reinterpret_cast<ImageTargetTexture>(
++      LoadSymbol(&gles_loader, "glEGLImageTargetTexture2DOES"));
++  // Without the kernel GPU driver Mesa silently falls back to a CPU renderer.
++  if (renderer == nullptr || std::strstr(renderer, "FD") != renderer)
++    return fail("the GPU did not start, Mesa offers only software rendering");
++  if (!HasExtension(egl_extensions, "EGL_EXT_image_dma_buf_import") ||
++      !HasExtension(gl_extensions, "GL_OES_EGL_image") ||
++      eglCreateImageKHR == nullptr || eglDestroyImageKHR == nullptr ||
++      image_target == nullptr)
++    return fail("dma-buf import is unavailable");
++
++  auto allocate_scanout = reinterpret_cast<AllocateScanoutBuffer>(
++      dlsym(RTLD_DEFAULT, "gr_drm_allocate_scanout_buffer"));
++  auto import_scanout = reinterpret_cast<ImportScanoutBuffer>(
++      dlsym(RTLD_DEFAULT, "gr_drm_import_scanout_buffer"));
++  if (allocate_scanout == nullptr || import_scanout == nullptr)
++    return fail("the display driver cannot share scanout buffers");
++
++  for (unsigned int i = 0; i < 2; ++i) {
++    GRDrmBufferInfo info{};
++    if (allocate_scanout(width, height, kDrmFormatAbgr8888, &info) != 0)
++      return fail("could not allocate a scanout buffer");
++    const EGLint image_attributes[] = {
++        EGL_WIDTH, info.width,
++        EGL_HEIGHT, info.height,
++        kEglLinuxDrmFourcc, static_cast<EGLint>(info.drm_format),
++        kEglDmaBufPlane0Fd, info.dma_buf_fd,
++        kEglDmaBufPlane0Offset, 0,
++        kEglDmaBufPlane0Pitch, info.pitch,
++        EGL_NONE,
++    };
++    EGLImageKHR image = eglCreateImageKHR(display, EGL_NO_CONTEXT, kEglLinuxDmaBuf,
++                                          nullptr, image_attributes);
++    const bool imported = image != EGL_NO_IMAGE_KHR &&
++                          import_scanout(&info, &scanouts_[i]) == 0;
++    egl_images_[i] = image == EGL_NO_IMAGE_KHR ? nullptr : image;
++    // EGL and the display driver hold their own references now.
++    close(info.dma_buf_fd);
++    if (!imported)
++      return fail("could not import a scanout buffer");
++
++    glGenTextures(1, &textures_[i]);
++    glBindTexture(GL_TEXTURE_2D, textures_[i]);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++    image_target(GL_TEXTURE_2D, image);
++    glGenFramebuffers(1, &framebuffers_[i]);
++    glBindFramebuffer(GL_FRAMEBUFFER, framebuffers_[i]);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
++                           GL_TEXTURE_2D, textures_[i], 0);
++    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
++      return fail("the scanout buffer is not renderable");
++  }
++
++  glBindFramebuffer(GL_FRAMEBUFFER, 0);
++  ready_ = true;
++  __android_log_print(ANDROID_LOG_INFO, kLogTag,
++                      "Mesa GPU ready: EGL %d.%d, %s, %dx%d double scanout",
++                      major, minor, renderer, width, height);
++  printf("AERA GPU: %s, %s, %dx%d\n", renderer,
++         reinterpret_cast<const char*>(glGetString(GL_VERSION)), width, height);
++  return true;
++}
++
+ lv_display_t* GpuRenderer::CreateDisplay(int32_t logical_width,
+                                          int32_t logical_height) {
+   if (!ready_ || logical_width <= 0 || logical_height <= 0)
+@@ -438,7 +581,7 @@ bool GpuRenderer::Present(lv_display_t* display) {
+ void GpuRenderer::Shutdown() {
+   ready_ = false;
+   if (egl_display_ != nullptr && egl_context_ != nullptr &&
+-      egl_surface_ != nullptr && eglMakeCurrent != nullptr) {
++      (egl_surface_ != nullptr || surfaceless_) && eglMakeCurrent != nullptr) {
+     eglMakeCurrent(static_cast<EGLDisplay>(egl_display_),
+                    static_cast<EGLSurface>(egl_surface_),
+                    static_cast<EGLSurface>(egl_surface_),
+@@ -506,6 +649,7 @@ void GpuRenderer::Shutdown() {
+   logical_height_ = 0;
+   next_buffer_ = 0;
+   driver_initialized_ = false;
++  surfaceless_ = false;
+ }
+ 
+ }  // namespace aeraui
+diff --git a/aeraui/core/gpu_renderer.hpp b/aeraui/core/gpu_renderer.hpp
+index 9a6bc49..41e8240 100644
+--- a/aeraui/core/gpu_renderer.hpp
++++ b/aeraui/core/gpu_renderer.hpp
+@@ -32,6 +32,9 @@ class GpuRenderer final {
+   bool IsReady() const { return ready_; }
+ 
+  private:
++  // Mesa on a mainline DRM driver: a surfaceless context that renders into
++  // dma-bufs allocated by the display driver.
++  bool InitializeMesa();
+   void* egl_library_ = nullptr;
+   void* gles_library_ = nullptr;
+   void* nativewindow_library_ = nullptr;
+@@ -49,6 +52,7 @@ class GpuRenderer final {
+   int32_t logical_height_ = 0;
+   unsigned int next_buffer_ = 0;
+   bool driver_initialized_ = false;
++  bool surfaceless_ = false;
+   bool ready_ = false;
+ };
+ 
+diff --git a/aeraui/core/mesa_runtime.cpp b/aeraui/core/mesa_runtime.cpp
+new file mode 100644
+index 0000000..1a29fca
+--- /dev/null
++++ b/aeraui/core/mesa_runtime.cpp
+@@ -0,0 +1,219 @@
++/*
++ * Copyright (C) 2026 AERA Recovery Project contributors
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include "mesa_runtime.hpp"
++
++#include <android/dlext.h>
++#include <dirent.h>
++#include <dlfcn.h>
++#include <elf.h>
++#include <fcntl.h>
++#include <sys/mman.h>
++#include <sys/mount.h>
++#include <sys/sendfile.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include <cstdio>
++#include <cstring>
++#include <set>
++#include <string>
++#include <vector>
++
++namespace aeraui {
++namespace {
++
++constexpr char kMountPoint[] = "/tmp/aera-gpu-system";
++constexpr char kLibraryDir[] = "/tmp/aera-gpu";
++constexpr char kFirmwareRoot[] = "/vendor/firmware";
++
++#if defined(__LP64__)
++using ElfHeader = Elf64_Ehdr;
++using ElfSegment = Elf64_Phdr;
++using ElfDynamic = Elf64_Dyn;
++constexpr const char* kLib = "lib64";
++#else
++using ElfHeader = Elf32_Ehdr;
++using ElfSegment = Elf32_Phdr;
++using ElfDynamic = Elf32_Dyn;
++constexpr const char* kLib = "lib";
++#endif
++
++bool CopyFile(const std::string& from, const std::string& to) {
++  const int in = open(from.c_str(), O_RDONLY | O_CLOEXEC);
++  if (in < 0) return false;
++  struct stat info{};
++  bool ok = fstat(in, &info) == 0 && S_ISREG(info.st_mode);
++  const int out = ok ? open(to.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644) : -1;
++  ok = out >= 0;
++  off_t offset = 0;
++  while (ok && offset < info.st_size)
++    ok = sendfile(out, in, &offset, info.st_size - offset) > 0;
++  if (out >= 0) close(out);
++  close(in);
++  return ok;
++}
++
++// DT_NEEDED of a shared object of the recovery's own word size.
++std::vector<std::string> NeededLibraries(const std::string& path) {
++  std::vector<std::string> needed;
++  const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
++  if (fd < 0) return needed;
++  struct stat info{};
++  if (fstat(fd, &info) != 0 || info.st_size < static_cast<off_t>(sizeof(ElfHeader))) {
++    close(fd);
++    return needed;
++  }
++  const size_t size = static_cast<size_t>(info.st_size);
++  void* map = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
++  close(fd);
++  if (map == MAP_FAILED) return needed;
++
++  const auto* bytes = static_cast<const uint8_t*>(map);
++  const auto* header = reinterpret_cast<const ElfHeader*>(bytes);
++  if (std::memcmp(header->e_ident, ELFMAG, SELFMAG) == 0 &&
++      header->e_phoff + header->e_phnum * sizeof(ElfSegment) <= size) {
++    const auto* segments = reinterpret_cast<const ElfSegment*>(bytes + header->e_phoff);
++    auto file_offset = [&](uint64_t address) -> size_t {
++      for (int i = 0; i < header->e_phnum; ++i) {
++        const ElfSegment& s = segments[i];
++        if (s.p_type == PT_LOAD && address >= s.p_vaddr && address < s.p_vaddr + s.p_filesz)
++          return static_cast<size_t>(address - s.p_vaddr + s.p_offset);
++      }
++      return size;
++    };
++    for (int i = 0; i < header->e_phnum; ++i) {
++      if (segments[i].p_type != PT_DYNAMIC ||
++          segments[i].p_offset + segments[i].p_filesz > size)
++        continue;
++      const auto* entries = reinterpret_cast<const ElfDynamic*>(bytes + segments[i].p_offset);
++      const size_t count = segments[i].p_filesz / sizeof(ElfDynamic);
++      size_t strings = size;
++      for (size_t n = 0; n < count && entries[n].d_tag != DT_NULL; ++n)
++        if (entries[n].d_tag == DT_STRTAB) strings = file_offset(entries[n].d_un.d_ptr);
++      for (size_t n = 0; n < count && entries[n].d_tag != DT_NULL; ++n) {
++        if (entries[n].d_tag != DT_NEEDED) continue;
++        const size_t at = strings + entries[n].d_un.d_val;
++        if (at < size && std::memchr(bytes + at, 0, size - at) != nullptr)
++          needed.emplace_back(reinterpret_cast<const char*>(bytes + at));
++      }
++    }
++  }
++  munmap(map, size);
++  return needed;
++}
++
++// The only libraries the runtime shares with the recovery: the C library and the
++// dynamic linker of the running system.
++constexpr char kSharedLibraries[] = "libc.so:libm.so:libdl.so:libdl_android.so";
++
++bool IsShared(const std::string& name) {
++  const std::string list = std::string(":") + kSharedLibraries + ":ld-android.so:";
++  return list.find(":" + name + ":") != std::string::npos;
++}
++
++// Copies `name` and everything it needs from the installed ROM. The ROM may be
++// newer than the recovery, so its libraries never mix with the recovery's.
++bool Collect(const std::string& rom, const std::string& name, std::set<std::string>* seen) {
++  if (IsShared(name) || !seen->insert(name).second) return true;
++  const std::string directories[] = {
++      rom + "/vendor/" + kLib + "/egl/", rom + "/vendor/" + kLib + "/",
++      rom + "/" + kLib + "/"};
++  for (const std::string& directory : directories) {
++    const std::string from = directory + name;
++    if (access(from.c_str(), R_OK) != 0) continue;
++    const std::string to = std::string(kLibraryDir) + "/" + name;
++    if (!CopyFile(from, to)) return false;
++    for (const std::string& dependency : NeededLibraries(to))
++      if (!Collect(rom, dependency, seen)) return false;
++    return true;
++  }
++  printf("AERA GPU: the installed ROM has no %s\n", name.c_str());
++  return false;
++}
++
++// An isolated linker namespace over the copies, the way Android keeps a vendor
++// driver's libraries apart from those of the process that uses it.
++android_namespace_t* CreateNamespace() {
++  using Create = android_namespace_t* (*)(const char*, const char*, const char*, uint64_t,
++                                          const char*, android_namespace_t*);
++  using Link = bool (*)(android_namespace_t*, android_namespace_t*, const char*);
++  constexpr uint64_t kIsolated = 1;
++  void* linker = dlopen("libdl_android.so", RTLD_NOW);
++  if (linker == nullptr) return nullptr;
++  auto create = reinterpret_cast<Create>(dlsym(linker, "android_create_namespace"));
++  auto link = reinterpret_cast<Link>(dlsym(linker, "android_link_namespaces"));
++  if (create == nullptr || link == nullptr) return nullptr;
++  android_namespace_t* space =
++      create("aera-gpu", nullptr, kLibraryDir, kIsolated, kLibraryDir, nullptr);
++  if (space == nullptr || !link(space, nullptr, kSharedLibraries)) return nullptr;
++  return space;
++}
++
++// The kernel reads Adreno's microcode when the GPU is first opened.
++void InstallFirmware(const std::string& rom) {
++  const std::string source = rom + "/vendor/firmware/qcom/";
++  DIR* directory = opendir(source.c_str());
++  if (directory == nullptr) return;
++  mkdir("/vendor", 0755);
++  mkdir(kFirmwareRoot, 0755);
++  const std::string target = std::string(kFirmwareRoot) + "/qcom";
++  mkdir(target.c_str(), 0755);
++  while (const dirent* entry = readdir(directory)) {
++    const std::string name = entry->d_name;
++    if (name.size() > 3 && name[0] == 'a' && name.compare(name.size() - 3, 3, ".fw") == 0)
++      CopyFile(source + name, target + "/" + name);
++  }
++  closedir(directory);
++}
++
++bool MountInstalledSystem() {
++  mkdir(kMountPoint, 0700);
++  const char* devices[] = {"/dev/block/bootdevice/by-name/system", "/dev/block/by-name/system"};
++  const char* filesystems[] = {"ext4", "erofs"};
++  for (const char* device : devices)
++    for (const char* filesystem : filesystems)
++      if (mount(device, kMountPoint, filesystem, MS_RDONLY, nullptr) == 0) return true;
++  return false;
++}
++
++}  // namespace
++
++bool LoadMesaRuntime(MesaRuntime* runtime) {
++  if (access("/dev/dri/renderD128", R_OK | W_OK) != 0 || !MountInstalledSystem())
++    return false;
++  // Everything is copied to RAM so the partition can be unmounted again at once:
++  // the recovery has to be free to back up, restore or flash it.
++  std::string rom = std::string(kMountPoint) + "/system";
++  if (access((rom + "/vendor").c_str(), F_OK) != 0) rom = kMountPoint;
++  std::set<std::string> seen;
++  mkdir(kLibraryDir, 0700);
++  const bool copied = Collect(rom, "libEGL_mesa.so", &seen) &&
++                      Collect(rom, "libGLESv2_mesa.so", &seen);
++  if (copied) InstallFirmware(rom);
++  umount2(kMountPoint, MNT_DETACH);
++  rmdir(kMountPoint);
++  if (!copied) return false;
++
++  android_namespace_t* space = CreateNamespace();
++  if (space == nullptr) {
++    printf("AERA GPU: cannot create a linker namespace\n");
++    return false;
++  }
++  android_dlextinfo info{};
++  info.flags = ANDROID_DLEXT_USE_NAMESPACE;
++  info.library_namespace = space;
++  auto load = [&info](const char* name) {
++    const std::string path = std::string(kLibraryDir) + "/" + name;
++    void* handle = android_dlopen_ext(path.c_str(), RTLD_NOW, &info);
++    if (handle == nullptr) printf("AERA GPU: %s\n", dlerror());
++    return handle;
++  };
++  runtime->egl = load("libEGL_mesa.so");
++  runtime->gles = load("libGLESv2_mesa.so");
++  return runtime->egl != nullptr && runtime->gles != nullptr;
++}
++
++}  // namespace aeraui
+diff --git a/aeraui/core/mesa_runtime.hpp b/aeraui/core/mesa_runtime.hpp
+new file mode 100644
+index 0000000..a1fa628
+--- /dev/null
++++ b/aeraui/core/mesa_runtime.hpp
+@@ -0,0 +1,20 @@
++/*
++ * Copyright (C) 2026 AERA Recovery Project contributors
++ * SPDX-License-Identifier: Apache-2.0
++ */
++#pragma once
++
++namespace aeraui {
++
++// Handles of the Mesa (freedreno) EGL and GLES libraries of the installed ROM.
++struct MesaRuntime {
++  void* egl = nullptr;
++  void* gles = nullptr;
++};
++
++// Devices with a mainline DRM driver have no vendor GPU blobs in the recovery.
++// Their ROM carries Mesa: it is copied to RAM together with the Adreno
++// microcode and loaded from there. Returns false when there is no such ROM.
++bool LoadMesaRuntime(MesaRuntime* runtime);
++
++}  // namespace aeraui
+diff --git a/minuitwrp/graphics_drm.cpp b/minuitwrp/graphics_drm.cpp
+index 19bff92..606283b 100644
+--- a/minuitwrp/graphics_drm.cpp
++++ b/minuitwrp/graphics_drm.cpp
+@@ -1388,6 +1388,32 @@ extern "C" int gr_drm_import_scanout_buffer(const GRDrmBufferInfo* info,
+ 	return 0;
+ }
+ 
++// A linear buffer of the display driver for a renderer that cannot allocate
++// scanout memory itself. The caller imports it above and then closes the fd.
++extern "C" int gr_drm_allocate_scanout_buffer(int width, int height, __u32 drm_format,
++                                              GRDrmBufferInfo* info) {
++	if (!info || width <= 0 || height <= 0 || drm_fd < 0) return -EINVAL;
++	drm_mode_create_dumb create = {};
++	create.width = width;
++	create.height = height;
++	create.bpp = 32;
++	if (drmIoctl(drm_fd, DRM_IOCTL_MODE_CREATE_DUMB, &create) != 0) return -errno;
++	int fd = -1;
++	const int ret = drmPrimeHandleToFD(drm_fd, create.handle, DRM_CLOEXEC | DRM_RDWR, &fd);
++	const int error = errno;
++	// The dma-buf keeps the memory; importing it creates a new handle.
++	drm_gem_close gem_close = {};
++	gem_close.handle = create.handle;
++	drmIoctl(drm_fd, DRM_IOCTL_GEM_CLOSE, &gem_close);
++	if (ret != 0) return -error;
++	info->dma_buf_fd = fd;
++	info->width = width;
++	info->height = height;
++	info->pitch = create.pitch;
++	info->drm_format = drm_format;
++	return 0;
++}
++
+ extern "C" int gr_drm_release_imported_scanout_buffer(gr_surface buffer) {
+ 	if (!buffer || drm_fd < 0) return -EINVAL;
+ 	for (auto it = imported_surfaces.begin(); it != imported_surfaces.end(); ++it) {
+diff --git a/minuitwrp/include/minuitwrp/minui.h b/minuitwrp/include/minuitwrp/minui.h
+index 269f2bd..8bac5a6 100644
+--- a/minuitwrp/include/minuitwrp/minui.h
++++ b/minuitwrp/include/minuitwrp/minui.h
+@@ -71,6 +71,11 @@ int gr_drm_import_scanout_buffer(const GRDrmBufferInfo* info,
+ extern "C"
+ #endif
+ int gr_drm_release_imported_scanout_buffer(gr_surface buffer);
++#ifdef __cplusplus
++extern "C"
++#endif
++int gr_drm_allocate_scanout_buffer(int width, int height, __u32 drm_format,
++                                   GRDrmBufferInfo* info);
+ int gr_drm_present(gr_surface buffer);
+ gr_surface gr_drm_get_presented_surface(void);
+ 

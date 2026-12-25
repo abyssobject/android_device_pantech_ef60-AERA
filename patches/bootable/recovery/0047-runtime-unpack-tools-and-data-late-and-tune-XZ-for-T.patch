@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Fri, 25 Dec 2026 22:24:09 +0900
+Subject: [PATCH 47/47] runtime: unpack tools and data late, and tune XZ for
+ Thumb
+
+sbin, the time zone database and the PC connection web pages are not read
+before the runtime is unpacked. On 32-bit ARM the archive is packed with
+lc=2,lp=1,pb=1 (BusyBox unxz has no branch filters). This makes room for
+fastbootd in the 32 MiB recovery partition without removing anything.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ runtime_compression/pack_ramdisk.py | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+ mode change 100755 => 100644 runtime_compression/pack_ramdisk.py
+
+diff --git a/runtime_compression/pack_ramdisk.py b/runtime_compression/pack_ramdisk.py
+old mode 100755
+new mode 100644
+index 5ddb869..518d7df
+--- a/runtime_compression/pack_ramdisk.py
++++ b/runtime_compression/pack_ramdisk.py
+@@ -34,7 +34,9 @@ PREFIXES = ("system/bin/", "system/lib/", "system/lib64/", "vendor/bin/", "vendo
+             "aera-device-runtime/", "vendor/aera-stock-lib64/",
+             "vendor/aera-audio-abi/", "vendor/odm/firmware/",
+             "vendor/odm/etc/acdbdata/", "vendor/etc/acdbdata/",
+-            "vendor/etc/audio/", "vendor/lib/rfsa/")
++            "vendor/etc/audio/", "vendor/lib/rfsa/",
++            # tools and data nothing reads before the runtime is unpacked
++            "sbin/", "system/usr/share/zoneinfo/", "system/etc/aera/remote/")
+ BOOT_FILES = {"init", "sbin/busybox", BOOTSTRAP, PAYLOAD,
+               "system/bin/init", "system/bin/linker64", "system/bin/linker",
+               "system/bin/sh", "system/bin/adbd", "system/bin/logd",
+@@ -296,7 +298,12 @@ def transform(data, external=None):
+         xz = shutil.which("xz")
+     if not xz:
+         raise ValueError("Host XZ tool is missing")
+-    payload = subprocess.run([str(xz), "-9", "--threads=1", "--check=crc64", "-c"],
++    # 32-bit ARM code is Thumb-2, which repeats on a 2 byte grid. The static
++    # BusyBox that unpacks has no branch filters but takes any lc/lp/pb.
++    native = files.get("system/bin/init")
++    thumb = native and len(native.data) > 20 and struct.unpack_from("<H", native.data, 18)[0] == 40
++    preset = "--lzma2=preset=9e,lc=2,lp=1,pb=1" if thumb else "-9"
++    payload = subprocess.run([str(xz), preset, "--threads=1", "--check=crc64", "-c"],
+                              input=tar_data.getvalue(), stdout=subprocess.PIPE,
+                              check=True).stdout
+     chosen = {e.name for e in selected}

@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Fri, 25 Dec 2026 19:08:48 +0900
+Subject: [PATCH 40/47] backup: measure the progress total from the files of
+ each partition
+
+The total started from the used space statfs reports.  On F2FS that counts
+reserved and metadata blocks: /cache is "53 MB" for under 1 MB of files, so a
+finished backup still read "0 MB of 53 MB (1%)".  Once the file list exists,
+replace the estimate with the measured size.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ partition.cpp        | 1 +
+ progresstracking.cpp | 8 ++++++++
+ progresstracking.hpp | 1 +
+ twrpTar.cpp          | 4 +++-
+ 4 files changed, 13 insertions(+), 1 deletion(-)
+ mode change 100755 => 100644 twrpTar.cpp
+
+diff --git a/partition.cpp b/partition.cpp
+index 0984c96..9700451 100644
+--- a/partition.cpp
++++ b/partition.cpp
+@@ -3106,6 +3106,7 @@ bool TWPartition::Backup_Image(PartitionSettings *part_settings) {
+ 	else
+ 		Full_FileName = part_settings->Backup_Folder + "/" + Backup_FileName;
+ 
++	// Also the size of this step for the progress tracker (Raw_Read_Write)
+ 	part_settings->total_restore_size = Backup_Size;
+ 
+ 	if (part_settings->adbbackup) {
+diff --git a/progresstracking.cpp b/progresstracking.cpp
+index 9798506..57ba8e6 100644
+--- a/progresstracking.cpp
++++ b/progresstracking.cpp
+@@ -57,6 +57,14 @@ void ProgressTracking::SetSizeCount(const unsigned long long part_size, unsigned
+ 	UpdateDisplayDetails(true);
+ }
+ 
++// The total starts from the used space statfs reports, which on F2FS also counts
++// reserved and metadata blocks (53 MB for under 1 MB of files).  Once the file list
++// of a partition exists, its measured size takes the place of that estimate.
++void ProgressTracking::ReplaceEstimate(const unsigned long long estimate, const unsigned long long measured) {
++	if (estimate <= total_backup_size)
++		total_backup_size = total_backup_size - estimate + measured;
++}
++
+ void ProgressTracking::SetLabel(const std::string& label) {
+ 	current_label = label;
+ }
+diff --git a/progresstracking.hpp b/progresstracking.hpp
+index 045f6b8..3c5d26b 100644
+--- a/progresstracking.hpp
++++ b/progresstracking.hpp
+@@ -30,6 +30,7 @@ public:
+ 
+ 	void SetPartitionSize(const unsigned long long part_size);
+ 	void SetSizeCount(const unsigned long long part_size, unsigned long long f_count);
++	void ReplaceEstimate(const unsigned long long estimate, const unsigned long long measured);
+ 	void SetLabel(const std::string& label);
+ 
+ 	void UpdateSize(const unsigned long long size);
+diff --git a/twrpTar.cpp b/twrpTar.cpp
+old mode 100755
+new mode 100644
+index 2173cd6..fb7f783
+--- a/twrpTar.cpp
++++ b/twrpTar.cpp
+@@ -402,6 +402,7 @@ int twrpTar::createTarFork(pid_t *tar_fork_pid) {
+ 			int ret;
+ 
+ 			// Generate list of files to back up
++			Archive_Current_Size = 0; // Generate_TarList sums the file sizes into it
+ 			ret = Generate_TarList(tardir, &FileList, &target_size, &thread_id);
+ 			if (ret < 0) {
+ 				LOGINFO("Error in Generate_TarList!\n");
+@@ -427,7 +428,7 @@ int twrpTar::createTarFork(pid_t *tar_fork_pid) {
+ 			}
+ 			LOGINFO("Creating backup...\n");
+ 			write(progress_pipe_fd, &file_count, sizeof(file_count));
+-			write(progress_pipe_fd, &Total_Backup_Size, sizeof(Total_Backup_Size));
++			write(progress_pipe_fd, &Archive_Current_Size, sizeof(Archive_Current_Size));
+ 			if (createList((void*)&reg) != 0) {
+ 				gui_err("backup_error=Error creating backup.");
+ 				close(progress_pipe[1]);
+@@ -457,6 +458,7 @@ int twrpTar::createTarFork(pid_t *tar_fork_pid) {
+ 				first_data = 2;
+ 				if (part_settings->Part)
+ 					part_settings->progress->SetLabel(part_settings->Part->Backup_Display_Name);
++				part_settings->progress->ReplaceEstimate(Total_Backup_Size, fs);
+ 				part_settings->progress->SetSizeCount(fs, file_count);
+ 			} else {
+ 				if (fs > 0) {

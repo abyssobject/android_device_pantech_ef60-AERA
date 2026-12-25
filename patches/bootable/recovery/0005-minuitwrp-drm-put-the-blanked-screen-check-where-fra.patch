@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Fri, 25 Dec 2026 14:25:16 +0900
+Subject: [PATCH 05/47] minuitwrp: drm: put the blanked-screen check where
+ frames are committed
+
+The check of the previous commit had landed in drm_init() (patch applied
+with fuzz): init returned before the plane properties were read, and the
+first unblank dereferenced a NULL pointer. Check in drm_flip() and
+update_plane_fb() instead.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ minuitwrp/graphics_drm.cpp | 16 ++++++++++------
+ 1 file changed, 10 insertions(+), 6 deletions(-)
+
+diff --git a/minuitwrp/graphics_drm.cpp b/minuitwrp/graphics_drm.cpp
+index 988b6ec..19bff92 100644
+--- a/minuitwrp/graphics_drm.cpp
++++ b/minuitwrp/graphics_drm.cpp
+@@ -1009,6 +1009,11 @@ static uint32_t find_plane_for_crtc(int fd, drmModePlaneRes *planes, int crtc_in
+ static int update_plane_fb(uint32_t fb_id) {
+   uint32_t i, prop_id;
+ 
++  // A blanked screen has no pipeline: teardown_pipeline() took the CRTC off the plane, and a
++  // commit of FB_ID alone is refused with -EINVAL for every frame drawn in the dark.
++  if (current_blank_state)
++    return 0;
++
+   /* Set atomic req */
+   drmModeAtomicReqPtr atomic_req = drmModeAtomicAlloc();
+   if (!atomic_req) {
+@@ -1240,11 +1245,6 @@ static GRSurface* drm_init(minui_backend* backend __unused) {
+     printf("upstream DRM: plane %d on crtc %d\n", plane_id, main_monitor_crtc->crtc_id);
+   }
+ 
+-    // A blanked screen has no pipeline: teardown_pipeline() took the CRTC off the plane, and
+-    // a commit of FB_ID alone is refused with -EINVAL on every frame the GUI draws in the dark.
+-    // Keep the frame in this buffer instead: drm_blank(false) scans out current_buffer.
+-    if (current_blank_state)
+-      return draw_buf;
+   for (uint32_t i = 0; i < number_of_lms; ++i) {
+     struct Plane *obj = &plane_res[i];
+     unsigned int j;
+@@ -1303,6 +1303,9 @@ static GRSurface* drm_init(minui_backend* backend __unused) {
+ static GRSurface* drm_flip(minui_backend* backend __unused) {
+     memcpy(drm_surfaces[current_buffer]->base.data,
+             draw_buf->data, draw_buf->height * draw_buf->row_bytes);
++    // Keep the frame in this buffer while blanked: drm_blank(false) scans out current_buffer.
++    if (current_blank_state)
++      return draw_buf;
+ 	update_plane_fb(drm_surfaces[current_buffer]->fb_id);
+ 	presented_buffer = current_buffer;
+ 	presented_surface = drm_surfaces[current_buffer];
+@@ -1425,7 +1428,8 @@ int gr_drm_present(gr_surface buffer) {
+ 	presented_surface = surface;
+ 	if (index >= 0) {
+ 		presented_buffer = index;
+-		current_buffer = 1 - index;
++		// drm_blank(false) scans out current_buffer: while blanked that is this frame.
++		current_buffer = current_blank_state ? index : 1 - index;
+ 	} else {
+ 		presented_buffer = -1;
+ 	}

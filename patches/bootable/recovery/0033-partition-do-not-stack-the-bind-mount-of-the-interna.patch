@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Fri, 25 Dec 2026 15:24:31 +0900
+Subject: [PATCH 33/47] partition: do not stack the bind mount of the internal
+ storage
+
+Mount() and Post_Decrypt() both bind it; UnMount() removes one and /data stays busy.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ partition.cpp | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/partition.cpp b/partition.cpp
+index d3d4dcb..0984c96 100644
+--- a/partition.cpp
++++ b/partition.cpp
+@@ -1837,6 +1837,9 @@ exit:
+ 
+ bool TWPartition::Bind_Mount(bool Display_Error) {
+ 	if (TWFunc::Path_Exists(Symlink_Path)) {
++		// Replace an earlier one. A second mount on top would also show up on Symlink_Path, because
++		// the mounts are shared, and keep the partition busy after UnMount().
++		while (umount(Symlink_Mount_Point.c_str()) == 0) {}
+ 		if (mount(Symlink_Path.c_str(), Symlink_Mount_Point.c_str(), "", MS_BIND, NULL) < 0) {
+ 			return false;
+ 		}

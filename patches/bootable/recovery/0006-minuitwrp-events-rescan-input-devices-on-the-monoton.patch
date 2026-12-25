@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Fri, 25 Dec 2026 15:11:46 +0900
+Subject: [PATCH 06/47] minuitwrp: events: rescan input devices on the
+ monotonic clock
+
+After the wall clock was set back the 2 s check never passed again, so a
+removed device stayed in the poll set and its POLLERR made the UI thread
+spin at full speed.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ minuitwrp/events.cpp | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/minuitwrp/events.cpp b/minuitwrp/events.cpp
+index bfb4680..4925f78 100644
+--- a/minuitwrp/events.cpp
++++ b/minuitwrp/events.cpp
+@@ -139,7 +139,7 @@ struct ev {
+ static struct pollfd ev_fds[MAX_DEVICES];
+ static struct ev evs[MAX_DEVICES];
+ static unsigned ev_count = 0;
+-static struct timeval lastInputStat;
++static struct timespec lastInputStat;
+ static time_t lastInputMTime;
+ static int has_mouse = 0;
+ static struct input_event secondary_touch_event;
+@@ -639,7 +639,7 @@ int ev_init(void)
+     struct stat st;
+     if(stat("/dev/input", &st) >= 0)
+         lastInputMTime = st.st_mtime;
+-    gettimeofday(&lastInputStat, NULL);
++    clock_gettime(CLOCK_MONOTONIC, &lastInputStat);
+ 
+     return 0;
+ }
+@@ -1115,7 +1115,7 @@ int ev_get(struct input_event *ev, int timeout_ms)
+ {
+     int r;
+     unsigned n;
+-    struct timeval curr;
++    struct timespec curr;
+ 
+     if (secondary_touch_pending) {
+         *ev = secondary_touch_event;
+@@ -1123,7 +1123,9 @@ int ev_get(struct input_event *ev, int timeout_ms)
+         return 0;
+     }
+ 
+-    gettimeofday(&curr, NULL);
++    // Not the wall clock: when it is set back, a wall clock difference stays negative, removed
++    // devices are never closed and their POLLERR keeps the caller's input loop busy.
++    clock_gettime(CLOCK_MONOTONIC, &curr);
+     if(curr.tv_sec - lastInputStat.tv_sec >= 2)
+     {
+         struct stat st;

@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: abyssobject <42962665+abyssobject@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 06:25:32 +0900
+Subject: [PATCH 11/47] openrecoveryscript: use a string that exists for
+ restore
+
+There is no "restore" string in the language files (only the page
+restore.xml), each restore command logged an error. Use "restoring_hdr",
+as TWPartition::Restore() does.
+
+Ported-from: 0011-openrecoveryscript-use-a-string-that-exists-for-rest.patch
+---
+ openrecoveryscript.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/openrecoveryscript.cpp b/openrecoveryscript.cpp
+index 12926b8..3d33d71 100755
+--- a/openrecoveryscript.cpp
++++ b/openrecoveryscript.cpp
+@@ -211,7 +211,7 @@ int OpenRecoveryScript::run_script_file(void) {
+ 				ret_val = Backup_Command(value1);
+ 			} else if (strcmp(command, "restore") == 0) {
+ 				// Restore
+-				DataManager::SetValue("tw_action_text2", gui_parse_text("{@restore}"));
++				DataManager::SetValue("tw_action_text2", gui_parse_text("{@restoring_hdr}"));
+ 				PartitionManager.Mount_All_Storage();
+ 				DataManager::SetValue(TW_SKIP_DIGEST_CHECK_VAR, 0);
+ 				char folder_path[512], partitions[512];

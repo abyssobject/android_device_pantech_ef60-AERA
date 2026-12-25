@@ -1,0 +1,270 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Fri, 25 Dec 2026 12:16:32 +0900
+Subject: [PATCH 02/47] recovery: build for 32-bit ARM
+
+Widths differ on 32-bit bionic: rlim_t and off_t are 32 bits, mode_t is 16 bits. Use the 64-bit limit and file calls where the values are 64 bits (log offsets, download and jail file size limits), convert stat modes explicitly and compare counts with matching types.
+
+The browser jail had no policy for ARM. Add AUDIT_ARCH_ARM with the 32-bit names of the allowed operations (mmap2, *64, time64 and the older non-at forms) and the two ARM private calls; the set of operations is the same as on arm64.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ aera_flash_log.cpp                        | 10 +++---
+ aeraui/features/browser/jail_main.cpp     |  9 ++---
+ aeraui/features/browser/jail_policy.hpp   | 40 +++++++++++++++++++----
+ aeraui/features/plugins/download.hpp      |  4 +--
+ aeraui/features/root/root_manager.cpp     |  4 +--
+ aeraui/features/update/update_manager.cpp |  4 +--
+ aeraui/scenes/generic_plugin_scene.cpp    | 12 +++----
+ aeraui/scenes/home_scene.cpp              |  2 +-
+ 8 files changed, 56 insertions(+), 29 deletions(-)
+
+diff --git a/aera_flash_log.cpp b/aera_flash_log.cpp
+index cd28830..2b8db4c 100644
+--- a/aera_flash_log.cpp
++++ b/aera_flash_log.cpp
+@@ -122,7 +122,7 @@ void PruneAll(const std::string &protected_path = "", bool manual = false) {
+     for (const auto &entry : Entries(root, true, manual)) {
+       const auto path = root + "/" + entry.name;
+       if (path == protected_path || (S_ISDIR(entry.st.st_mode) && !Owned(path))) continue;
+-      entries.push_back({path, entry.name, entry.st.st_mode, entry.st.st_mtim});
++      entries.push_back({path, entry.name, static_cast<mode_t>(entry.st.st_mode), entry.st.st_mtim});
+     }
+   std::sort(entries.begin(), entries.end(), [](const Item &a, const Item &b) {
+     if (a.modified.tv_sec != b.modified.tv_sec) return a.modified.tv_sec > b.modified.tv_sec;
+@@ -317,7 +317,7 @@ struct Recording::Session {
+   Options options;
+   std::string path;
+   int lock = -1, recovery = -1;
+-  off_t offset = 0;
++  off64_t offset = 0;
+   std::atomic<bool> stop{false};
+   pthread_t thread{};
+   bool started = false;
+@@ -338,12 +338,12 @@ struct Recording::Session {
+     struct stat st{};
+     if (!fstat(recovery, &st)) {
+       if (st.st_size < offset) offset = 0;
+-      if (final) offset = std::max(offset, st.st_size - static_cast<off_t>(options.recovery_limit));
++      if (final) offset = std::max(offset, st.st_size - static_cast<off64_t>(options.recovery_limit));
+     }
+     std::array<char, 16384> buffer{};
+     const size_t chunks = final ? (options.recovery_limit + buffer.size() - 1) / buffer.size() : 64;
+     for (size_t i = 0; i < chunks; ++i) {
+-      const auto count = pread(recovery, buffer.data(), buffer.size(), offset);
++      const auto count = pread64(recovery, buffer.data(), buffer.size(), offset);
+       if (count < 0 && errno == EINTR) { --i; continue; }
+       if (count <= 0) break;
+       tail.Add(buffer.data(), count); offset += count;
+@@ -392,7 +392,7 @@ Recording::Recording(const std::string &file, const std::string &method, const s
+   struct stat st{};
+   if (session->recovery >= 0) {
+     if (fstat(session->recovery, &st) || !S_ISREG(st.st_mode)) { close(session->recovery); session->recovery = -1; }
+-    else session->offset = std::max<off_t>(0, st.st_size - 65536);
++    else session->offset = std::max<off64_t>(0, st.st_size - 65536);
+   }
+   session->logcat_process = std::make_unique<Child>(session->options.logcat);
+   if (pthread_create(&session->thread, nullptr, [](void *data) -> void * {
+diff --git a/aeraui/features/browser/jail_main.cpp b/aeraui/features/browser/jail_main.cpp
+index f3fbfe9..f4eb92b 100644
+--- a/aeraui/features/browser/jail_main.cpp
++++ b/aeraui/features/browser/jail_main.cpp
+@@ -380,14 +380,15 @@ int main(int argc, char **argv) {
+   close(directory);
+   Supervise(root, (telegram || doom) ? "536870912" :
+       (media || recorder || streams_media) ? "1073741824" : "1610612736");
+-  const rlim_t file_limit = (browser || telegram) ? 16ULL << 30 :
++  // 64-bit limits: rlim_t is 32 bits on 32-bit bionic
++  const rlim64_t file_limit = (browser || telegram) ? 16ULL << 30 :
+       recorder ? 2ULL << 30 : 64ULL << 20;
+-  rlimit files{512U, 512U}, processes{192U, 192U}, core{0, 0},
+-      size{file_limit, file_limit};
++  rlimit files{512U, 512U}, processes{192U, 192U}, core{0, 0};
++  const rlimit64 size{file_limit, file_limit};
+   Check(setrlimit(RLIMIT_NOFILE, &files), "file descriptor limit");
+   Check(setrlimit(RLIMIT_NPROC, &processes), "process limit");
+   Check(setrlimit(RLIMIT_CORE, &core), "core limit");
+-  Check(setrlimit(RLIMIT_FSIZE, &size), "file size limit");
++  Check(setrlimit64(RLIMIT_FSIZE, &size), "file size limit");
+   // Close recovery/ADB inherited descriptors. Only stdio, pixels (3), and
+   // browser-only control (4) survive. No mount/device/data descriptor leaks.
+   CloseUnrelatedDescriptors();
+diff --git a/aeraui/features/browser/jail_policy.hpp b/aeraui/features/browser/jail_policy.hpp
+index f3147ee..b90de1f 100644
+--- a/aeraui/features/browser/jail_policy.hpp
++++ b/aeraui/features/browser/jail_policy.hpp
+@@ -28,6 +28,8 @@ inline std::vector<sock_filter> Policy() {
+   jump(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_AARCH64, 1, 0);
+ #elif defined(__x86_64__)
+   jump(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0);
++#elif defined(__arm__)
++  jump(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_ARM, 1, 0);
+ #else
+ #error Unsupported browser jail architecture
+ #endif
+@@ -115,19 +117,19 @@ inline std::vector<sock_filter> Policy() {
+   // setsid/setpgid (children must remain in the launcher's process group).
+   const int allowed[] = {
+     SYS_read, SYS_write, SYS_readv, SYS_writev, SYS_pread64, SYS_pwrite64,
+-    SYS_openat, SYS_close, SYS_lseek, SYS_fstat, SYS_newfstatat, SYS_fstatfs,
+-    SYS_statfs, SYS_faccessat, SYS_readlinkat, SYS_getdents64, SYS_fcntl,
++    SYS_openat, SYS_close, SYS_lseek, 
++    SYS_faccessat, SYS_readlinkat, SYS_getdents64, 
+     SYS_ioctl,
+-    SYS_dup, SYS_dup3, SYS_pipe2, SYS_ftruncate, SYS_fallocate, SYS_fadvise64,
++    SYS_dup, SYS_dup3, SYS_pipe2, SYS_fallocate, 
+     SYS_fsync, SYS_fdatasync, SYS_mkdirat, SYS_unlinkat, SYS_renameat,
+     SYS_linkat, SYS_symlinkat, SYS_fchmod, SYS_fchmodat, SYS_umask,
+     SYS_utimensat, SYS_chdir, SYS_fchdir, SYS_getcwd,
+-    SYS_mmap, SYS_mprotect, SYS_munmap, SYS_mremap, SYS_madvise, SYS_brk,
++    SYS_mprotect, SYS_munmap, SYS_mremap, SYS_madvise, SYS_brk,
+     SYS_msync, SYS_mlock, SYS_munlock, SYS_memfd_create,
+     SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn, SYS_sigaltstack,
+     SYS_rt_sigsuspend, SYS_rt_sigtimedwait, SYS_restart_syscall,
+-    SYS_getpid, SYS_getppid, SYS_gettid, SYS_getuid, SYS_geteuid, SYS_getgid,
+-    SYS_getegid, SYS_getresuid, SYS_getresgid, SYS_getgroups, SYS_getpgid,
++    SYS_getpid, SYS_getppid, SYS_gettid, 
++    SYS_getpgid,
+     SYS_getsid, SYS_uname, SYS_sysinfo, SYS_getrandom, SYS_getcpu, SYS_capget,
+     SYS_futex, SYS_set_tid_address, SYS_set_robust_list, SYS_get_robust_list,
+     SYS_sched_yield, SYS_sched_getaffinity, SYS_sched_setaffinity,
+@@ -135,7 +137,7 @@ inline std::vector<sock_filter> Policy() {
+     SYS_sched_getparam, SYS_sched_getscheduler, SYS_sched_get_priority_max,
+     SYS_sched_get_priority_min, SYS_getpriority, SYS_setpriority,
+     SYS_clock_gettime, SYS_clock_getres, SYS_gettimeofday, SYS_nanosleep,
+-    SYS_clock_nanosleep, SYS_getrusage, SYS_getrlimit, SYS_prlimit64,
++    SYS_clock_nanosleep, SYS_getrusage, SYS_prlimit64,
+     SYS_timer_create, SYS_timer_settime, SYS_timer_gettime, SYS_timer_delete,
+     SYS_timerfd_create, SYS_timerfd_settime, SYS_timerfd_gettime,
+     SYS_eventfd2, SYS_epoll_create1, SYS_epoll_ctl, SYS_epoll_pwait,
+@@ -146,6 +148,30 @@ inline std::vector<sock_filter> Policy() {
+     SYS_sendmmsg, SYS_recvmmsg, SYS_shutdown, SYS_getsockopt, SYS_setsockopt,
+     SYS_getsockname, SYS_getpeername,
+     SYS_execve, SYS_wait4, SYS_waitid, SYS_exit, SYS_exit_group,
++#if defined(__arm__)
++    // 32-bit ARM names of the calls above
++    SYS_fstat64, SYS_fstatat64, SYS_fstatfs64, SYS_statfs64, SYS_fcntl64,
++    SYS_ftruncate64, SYS_arm_fadvise64_64, SYS_mmap2, SYS_getuid32, SYS_geteuid32,
++    SYS_getgid32, SYS_getegid32, SYS_getresuid32, SYS_getresgid32, SYS_getgroups32,
++    SYS_ugetrlimit, SYS__llseek,
++    // 64-bit time variants used by a 32-bit libc
++    SYS_clock_gettime64, SYS_clock_getres_time64, SYS_clock_nanosleep_time64,
++    SYS_timer_settime64, SYS_timer_gettime64, SYS_timerfd_settime64,
++    SYS_timerfd_gettime64, SYS_futex_time64, SYS_ppoll_time64, SYS_pselect6_time64,
++    SYS_rt_sigtimedwait_time64, SYS_recvmmsg_time64, SYS_utimensat_time64,
++    SYS_sched_rr_get_interval_time64,
++    // the older forms a 32-bit libc still calls; same operations as the *at calls above
++    SYS_open, SYS_access, SYS_stat64, SYS_lstat64, SYS_readlink, SYS_poll,
++    SYS_epoll_wait, SYS_dup2, SYS_pipe, SYS_fork, SYS_vfork, SYS_mkdir,
++    SYS_unlink, SYS_rmdir, SYS_rename, SYS_link, SYS_symlink, SYS_chmod,
++    SYS_send, SYS_recv,
++    // ARM private calls: thread pointer and instruction cache of generated code
++    __ARM_NR_set_tls, __ARM_NR_cacheflush,
++#else
++    SYS_fstat, SYS_newfstatat, SYS_fstatfs, SYS_statfs, SYS_fcntl, SYS_ftruncate,
++    SYS_fadvise64, SYS_mmap, SYS_getuid, SYS_geteuid, SYS_getgid, SYS_getegid,
++    SYS_getresuid, SYS_getresgid, SYS_getgroups, SYS_getrlimit,
++#endif
+ #ifdef SYS_statx
+     SYS_statx,
+ #endif
+diff --git a/aeraui/features/plugins/download.hpp b/aeraui/features/plugins/download.hpp
+index 99fca2a..4269463 100644
+--- a/aeraui/features/plugins/download.hpp
++++ b/aeraui/features/plugins/download.hpp
+@@ -43,8 +43,8 @@ inline bool Download(const std::string &url, const std::string &path, uint64_t l
+           dup2(null_fd, STDOUT_FILENO) < 0 || dup2(null_fd, STDERR_FILENO) < 0)
+         _exit(126);
+       if (null_fd > STDERR_FILENO) close(null_fd);
+-      rlimit size{limit, limit};
+-      if (setrlimit(RLIMIT_FSIZE, &size)) _exit(126);
++      rlimit64 size{limit, limit};
++      if (setrlimit64(RLIMIT_FSIZE, &size)) _exit(126);
+       umask(077);
+       const char *busybox = access("/sbin/busybox", X_OK) == 0
+           ? "/sbin/busybox" : "/system/bin/busybox";
+diff --git a/aeraui/features/root/root_manager.cpp b/aeraui/features/root/root_manager.cpp
+index 8f19ca3..9f25d07 100644
+--- a/aeraui/features/root/root_manager.cpp
++++ b/aeraui/features/root/root_manager.cpp
+@@ -423,8 +423,8 @@ bool Download(const std::string &url, const std::string &path, uint64_t limit,
+         dup2(null_fd, STDOUT_FILENO) < 0 || dup2(null_fd, STDERR_FILENO) < 0)
+       _exit(126);
+     if (null_fd > STDERR_FILENO) close(null_fd);
+-    rlimit maximum{limit, limit};
+-    if (setrlimit(RLIMIT_FSIZE, &maximum) != 0) _exit(126);
++    rlimit64 maximum{limit, limit};
++    if (setrlimit64(RLIMIT_FSIZE, &maximum) != 0) _exit(126);
+     umask(077);
+     const char *busybox = access("/sbin/busybox", X_OK) == 0
+                               ? "/sbin/busybox" : "/system/bin/busybox";
+diff --git a/aeraui/features/update/update_manager.cpp b/aeraui/features/update/update_manager.cpp
+index ce3ca64..e5e660b 100644
+--- a/aeraui/features/update/update_manager.cpp
++++ b/aeraui/features/update/update_manager.cpp
+@@ -159,8 +159,8 @@ bool DownloadFile(const std::string &url, const std::string &path,
+           dup2(null_fd, STDERR_FILENO) < 0)
+         _exit(126);
+       if (null_fd > STDERR_FILENO) close(null_fd);
+-      rlimit limit{maximum, maximum};
+-      if (setrlimit(RLIMIT_FSIZE, &limit) != 0) _exit(126);
++      rlimit64 limit{maximum, maximum};
++      if (setrlimit64(RLIMIT_FSIZE, &limit) != 0) _exit(126);
+       umask(077);
+       const char *argv[] = {busybox, "wget", "-q", "-T", "20", "-t", "2",
+                             "-O", path.c_str(), url.c_str(), nullptr};
+diff --git a/aeraui/scenes/generic_plugin_scene.cpp b/aeraui/scenes/generic_plugin_scene.cpp
+index a07943d..06c56bf 100644
+--- a/aeraui/scenes/generic_plugin_scene.cpp
++++ b/aeraui/scenes/generic_plugin_scene.cpp
+@@ -841,9 +841,9 @@ void HandleMessage(GenericScene *scene, const plugin_api::Message &message) {
+       if (!scene->session.Supports(plugin_api::kFeatureTextInput) || !scene->page_pending ||
+           !message.request_id || !message.title[0] || !plugin_api::InputFlagsValid(message.flags) ||
+           !plugin_api::InputTextValid(message.text, message.flags, maximum) ||
+-          std::count_if(scene->rows.begin(), scene->rows.end(), [](const RowModel &row) {
++          static_cast<uint32_t>(std::count_if(scene->rows.begin(), scene->rows.end(), [](const RowModel &row) {
+             return row.kind == RowKind::kTextInput;
+-          }) >= plugin_api::kMaxTextInputs ||
++          })) >= plugin_api::kMaxTextInputs ||
+           std::any_of(scene->rows.begin(), scene->rows.end(), [&](const RowModel &row) {
+             return row.kind != RowKind::kSection && row.id == message.request_id;
+           })) {
+@@ -910,10 +910,10 @@ void HandleMessage(GenericScene *scene, const plugin_api::Message &message) {
+     case plugin_api::Kind::kAddSection:
+       if (!scene->page_pending || message.title[0] == '\0' ||
+           message.flags != 0 ||
+-          std::count_if(scene->rows.begin(), scene->rows.end(),
++          static_cast<uint32_t>(std::count_if(scene->rows.begin(), scene->rows.end(),
+                         [](const RowModel &row) {
+                           return row.kind == RowKind::kSection;
+-                        }) >= plugin_api::kMaxSections) {
++                        })) >= plugin_api::kMaxSections) {
+         SetStatus(scene, "Plugin page exceeded the Host API limit");
+         scene->session.Close();
+         break;
+@@ -929,10 +929,10 @@ void HandleMessage(GenericScene *scene, const plugin_api::Message &message) {
+     case plugin_api::Kind::kAddMetric:
+       if (!scene->page_pending || message.request_id == 0 ||
+           message.title[0] == '\0' || !MetricFlagsValid(message.flags) ||
+-          std::count_if(scene->rows.begin(), scene->rows.end(),
++          static_cast<uint32_t>(std::count_if(scene->rows.begin(), scene->rows.end(),
+                         [](const RowModel &row) {
+                           return row.kind != RowKind::kSection;
+-                        }) >= plugin_api::kMaxMetrics ||
++                        })) >= plugin_api::kMaxMetrics ||
+           std::any_of(scene->rows.begin(), scene->rows.end(),
+                       [&](const RowModel &row) {
+                         return row.kind != RowKind::kSection &&
+diff --git a/aeraui/scenes/home_scene.cpp b/aeraui/scenes/home_scene.cpp
+index 7b8c07a..b7c5be8 100644
+--- a/aeraui/scenes/home_scene.cpp
++++ b/aeraui/scenes/home_scene.cpp
+@@ -2839,7 +2839,7 @@ void Populate(Files *state) {
+           { item->d_name, path, folder, symlink,
+             S_ISREG(info.st_mode) && !DeferredTextProbe(path) &&
+                 file_manager::IsTextFile(path, 1024 * 1024), bytes,
+-            info.st_mode, info.st_uid, info.st_gid, info.st_mtime });
++            static_cast<mode_t>(info.st_mode), info.st_uid, info.st_gid, info.st_mtime });
+     }
+     closedir(directory);
+   }

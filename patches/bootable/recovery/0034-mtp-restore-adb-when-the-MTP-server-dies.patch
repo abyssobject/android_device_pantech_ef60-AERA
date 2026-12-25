@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Fri, 25 Dec 2026 15:24:31 +0900
+Subject: [PATCH 34/47] mtp: restore adb when the MTP server dies
+
+The FunctionFS gadget cannot be bound without the MTP function, so adb was lost with the server.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ partitionmanager.cpp | 15 +++++++++++++++
+ partitions.hpp       |  1 +
+ 2 files changed, 16 insertions(+)
+
+diff --git a/partitionmanager.cpp b/partitionmanager.cpp
+index 7daac51..9c242a0 100755
+--- a/partitionmanager.cpp
++++ b/partitionmanager.cpp
+@@ -40,6 +40,7 @@
+ #include <algorithm>
+ #include <chrono>
+ #include <map>
++#include <thread>
+ #include <set>
+ #include <vector>
+ #include <dirent.h>
+@@ -3602,6 +3603,13 @@ bool TWPartitionManager::Enable_MTP(void) {
+ 		close(mtppipe[0]); // Host closes read side
+ 		mtp_write_fd = mtppipe[1];
+ 		DataManager::SetValue("tw_mtp_enabled", 1);
++		// The USB gadget cannot be bound without the MTP function: if the server dies, adb goes with
++		// it. WNOWAIT leaves the process to Disable_MTP(), so its pid is not used again before that.
++		std::thread([](pid_t pid) {
++			siginfo_t info;
++			if (TEMP_FAILURE_RETRY(waitid(P_PID, pid, &info, WEXITED | WNOWAIT)) == 0)
++				PartitionManager.MTP_Exited(pid);
++		}, mtppid).detach();
+ 		Add_All_MTP_Storage();
+ 		return true;
+ 	} else {
+@@ -3633,6 +3641,13 @@ void TWPartitionManager::Add_All_MTP_Storage(void) {
+ #endif
+ }
+ 
++void TWPartitionManager::MTP_Exited(pid_t pid) {
++	if (mtppid != pid)
++		return; // Disable_MTP() stopped it
++	LOGINFO("MTP server (pid %d) has exited\n", pid);
++	Disable_MTP();
++}
++
+ bool TWPartitionManager::Disable_MTP(void) {
+ 	char old_value[PROPERTY_VALUE_MAX];
+ 	property_set("sys.usb.ffs.mtp.ready", "0");
+diff --git a/partitions.hpp b/partitions.hpp
+index 1efdb45..4d7ac5e 100644
+--- a/partitions.hpp
++++ b/partitions.hpp
+@@ -424,6 +424,7 @@ public:
+ 	bool Enable_MTP();                                                        // Enables MTP
+ 	void Add_All_MTP_Storage();                                               // Adds all storage objects for MTP
+ 	bool Disable_MTP();                                                       // Disables MTP
++	void MTP_Exited(pid_t pid);                                               // Cleans up after an MTP server that died
+ 	bool Add_MTP_Storage(string Mount_Point);                                 // Adds or removes an MTP Storage partition
+ 	bool Add_MTP_Storage(unsigned int Storage_ID);                            // Adds or removes an MTP Storage partition
+ 	bool Remove_MTP_Storage(string Mount_Point);                              // Adds or removes an MTP Storage partition

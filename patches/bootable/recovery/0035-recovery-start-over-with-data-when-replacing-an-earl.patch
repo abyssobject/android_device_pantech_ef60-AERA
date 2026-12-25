@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Fri, 25 Dec 2026 16:06:12 +0900
+Subject: [PATCH 35/47] recovery: start over with /data when replacing an
+ earlier recovery process
+
+After a restart only the /sdcard bind of /data/media is left. Is_Mounted()
+takes it for /data, so /data stays unmounted, a folder is created on the
+ramdisk in its place, and because the decrypt properties are still set the
+storage is never unlocked again.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ twrp.cpp | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/twrp.cpp b/twrp.cpp
+index 6536061..73107af 100644
+--- a/twrp.cpp
++++ b/twrp.cpp
+@@ -25,6 +25,7 @@
+ #include <fcntl.h>
+ #include <string>
+ #include <sys/syscall.h>
++#include <sys/mount.h>
+ #include <sys/stat.h>
+ #include <sys/types.h>
+ #include <time.h>
+@@ -54,6 +55,7 @@ extern "C" {
+ 
+ #include "partitions.hpp"
+ #ifdef __ANDROID_API_N__
++#include <android-base/properties.h>
+ #include <android-base/strings.h>
+ #else
+ #include <base/strings.h>
+@@ -159,6 +161,23 @@ static void process_fastbootd_mode() {
+ 		property_set("ro.aera.fastbootd", "0");
+ }
+ 
++// A recovery process that replaces an earlier one (after a crash, or back from fastbootd)
++// inherits the /sdcard bind of /data/media and the properties saying user storage is unlocked.
++// The bind alone makes /data look mounted although it is not, and the encryption keys only live
++// as long as /data stays mounted. Drop both, so that /data is set up and unlocked as on a boot.
++static void discard_previous_process_storage_state() {
++	if (android::base::GetProperty("aera.crash_counter", "").empty())
++		return;
++	while (umount2("/sdcard", MNT_DETACH) == 0) {}
++	property_set("twrp.decrypt.done", "false");
++	property_set("twrp.all.users.decrypted", "false");
++	for (int user = 0; user <= 9999; user++) {
++		const std::string prop = "twrp.user." + std::to_string(user) + ".decrypt";
++		if (android::base::GetProperty(prop, "") == "1")
++			property_set(prop.c_str(), "0");
++	}
++}
++
+ static void process_recovery_mode(twrpAdbBuFifo* adb_bu_fifo,
+ 		bool skip_decryption, bool soft_switch) {
+ 	char crash_prop_val[PROPERTY_VALUE_MAX];
+@@ -664,6 +683,7 @@ int main(int argc, char **argv) {
+ 		fstab_filename = "/etc/recovery.fstab";
+ 	}
+ 	printf("=> Processing %s\n", fstab_filename.c_str());
++	discard_previous_process_storage_state();
+ 	if (!PartitionManager.Process_Fstab(fstab_filename, 1, !startup.Get_Fastboot_Mode())) {
+ 		LOGERR("Failing out of recovery due to problem with fstab.\n");
+ 		return -1;

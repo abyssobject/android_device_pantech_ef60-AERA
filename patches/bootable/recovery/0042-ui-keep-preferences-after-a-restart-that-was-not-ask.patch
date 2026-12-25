@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Fri, 25 Dec 2026 20:48:15 +0900
+Subject: [PATCH 42/47] ui: keep preferences after a restart that was not asked
+ from the menu
+
+The preferences are restored from preferences.conf first and the legacy
+settings file (.aera) is loaded later, with many of the same values. It was
+only written at a reboot from the menu, so after a power cut or an adb reboot
+the 24 hour clock and the like fell back to the old values. Saving the
+preferences now writes both files.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ aeraui/platform/aera_backend.cpp | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/aeraui/platform/aera_backend.cpp b/aeraui/platform/aera_backend.cpp
+index 97f6f14..b081784 100644
+--- a/aeraui/platform/aera_backend.cpp
++++ b/aeraui/platform/aera_backend.cpp
+@@ -3797,6 +3797,11 @@ bool SaveAeraPreferences(bool require_early) {
+          << "temperature_size=" << temperature.size << '\n'
+          << "temperature_position=" << temperature.position << '\n';
+   if (!WriteFileAtomically(kAeraPreferencesPath, output.str())) return false;
++  // The legacy settings file holds many of the same values and is read after
++  // the preferences at every start. Without saving it now it is only written at
++  // a reboot from the menu, and after a power cut or an "adb reboot" its old
++  // values replace what was chosen here.
++  DataManager::Flush();
+   const bool early_saved = SaveEarlyUiPreferences();
+   if (!SaveEarlyWifiPreferences())
+     LOGERR("AERA: saved full preferences but could not update the early WLAN cache.\n");

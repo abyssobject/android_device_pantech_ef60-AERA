@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Fri, 25 Dec 2026 15:24:31 +0900
+Subject: [PATCH 32/47] libtar: read extended headers with binary data
+
+A v1 fscrypt policy starts with a zero byte and capabilities contain zeros, but the headers were searched with string functions, so attributes after them were lost on restore. Use the record size with memmem().
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ libtar/block.c | 21 +++++++++++++--------
+ 1 file changed, 13 insertions(+), 8 deletions(-)
+
+diff --git a/libtar/block.c b/libtar/block.c
+index c4df87a..5fcd0d6 100755
+--- a/libtar/block.c
++++ b/libtar/block.c
+@@ -10,6 +10,9 @@
+ **  University of Illinois at Urbana-Champaign
+ */
+ 
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE  /* memmem() */
++#endif
+ #include <internal.h>
+ #include <errno.h>
+ 
+@@ -297,10 +300,12 @@ th_read(TAR *t)
+ 			// To be sure
+ 			buf[T_BLOCKSIZE-1] = 0;
+ 
+-			int len = strlen(buf);
++			// The fscrypt policy and the capabilities are binary and contain zeros:
++			// look at the whole record, not only up to the first zero.
++			int len = sz;
+ 			// posix capabilities
+-			char *start = strstr(buf, CAPABILITIES_TAG);
+-			if (start && start+CAPABILITIES_TAG_LEN < buf+len)
++			char *start = memmem(buf, len, CAPABILITIES_TAG, CAPABILITIES_TAG_LEN);
++			if (start && start+CAPABILITIES_TAG_LEN+sizeof(struct vfs_cap_data) <= buf+len)
+ 			{
+ 				start += CAPABILITIES_TAG_LEN;
+ 				memcpy(&t->th_buf.cap_data, start, sizeof(struct vfs_cap_data));
+@@ -310,7 +315,7 @@ th_read(TAR *t)
+ #endif
+ 			} // end posix capabilities
+ 			// selinux contexts
+-			start = strstr(buf, SELINUX_TAG);
++			start = memmem(buf, len, SELINUX_TAG, SELINUX_TAG_LEN);
+ 			if (start && start+SELINUX_TAG_LEN < buf+len)
+ 			{
+ 				start += SELINUX_TAG_LEN;
+@@ -324,7 +329,7 @@ th_read(TAR *t)
+ 				}
+ 			} // end selinux contexts
+ 			// android user.default xattr
+-			start = strstr(buf, ANDROID_USER_DEFAULT_TAG);
++			start = memmem(buf, len, ANDROID_USER_DEFAULT_TAG, ANDROID_USER_DEFAULT_TAG_LEN);
+ 			if (start)
+ 			{
+ 				t->th_buf.has_user_default = 1;
+@@ -333,7 +338,7 @@ th_read(TAR *t)
+ #endif
+ 			} // end android user.default xattr
+ 			// android user.inode_cache xattr
+-			start = strstr(buf, ANDROID_USER_CACHE_TAG);
++			start = memmem(buf, len, ANDROID_USER_CACHE_TAG, ANDROID_USER_CACHE_TAG_LEN);
+ 			if (start)
+ 			{
+ 				t->th_buf.has_user_cache = 1;
+@@ -342,7 +347,7 @@ th_read(TAR *t)
+ #endif
+ 			} // end android user.inode_cache xattr
+ 			// android user.inode_code_cache xattr
+-			start = strstr(buf, ANDROID_USER_CODE_CACHE_TAG);
++			start = memmem(buf, len, ANDROID_USER_CODE_CACHE_TAG, ANDROID_USER_CODE_CACHE_TAG_LEN);
+ 			if (start)
+ 			{
+ 				t->th_buf.has_user_code_cache = 1;
+@@ -352,7 +357,7 @@ th_read(TAR *t)
+ 			} // end android user.inode_code_cache xattr
+ 
+ #ifdef USE_FSCRYPT
+-			start = strstr(buf, FSCRYPT_TAG);
++			start = memmem(buf, len, FSCRYPT_TAG, FSCRYPT_TAG_LEN);
+ 			if (start && start+FSCRYPT_TAG_LEN < buf+len) {
+ #ifdef USE_FSCRYPT_POLICY_V1
+ 				t->th_buf.fep = (struct fscrypt_policy_v1*)malloc(sizeof(struct fscrypt_policy_v1));

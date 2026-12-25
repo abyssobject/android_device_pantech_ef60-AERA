@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Fri, 25 Dec 2026 18:37:43 +0900
+Subject: [PATCH 39/47] Fix the WLAN build on 32-bit ARM
+
+- pc_storage.cpp: the FUSE headers declare 64-bit loff_t offsets, off_t is 32 bits here (the file defines _FILE_OFFSET_BITS after the system headers).
+- nas/native/deadline.c: socklen_t is signed in 32-bit bionic (-Werror,-Wsign-compare).
+- Android.mk: the Make name of the recovery-only module aera_7za has no .recovery suffix, so 7za was not installed.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ Android.mk                 |  2 +-
+ aera_remote/pc_storage.cpp | 18 +++++++++---------
+ nas/native/deadline.c      |  3 ++-
+ 3 files changed, 12 insertions(+), 11 deletions(-)
+
+diff --git a/Android.mk b/Android.mk
+index 8035208..85d4544 100644
+--- a/Android.mk
++++ b/Android.mk
+@@ -454,7 +454,7 @@ ifeq ($(TW_INCLUDE_7ZA), true)
+     LOCAL_CFLAGS += -DTW_INCLUDE_7ZA
+     # prebuilt/7za is an arm64 executable: 32-bit ARM builds it from external/aera-7zip
+     ifeq ($(TARGET_ARCH),arm)
+-        TWRP_REQUIRED_MODULES += aera_7za.recovery
++        TWRP_REQUIRED_MODULES += aera_7za
+     else
+         TWRP_REQUIRED_MODULES += 7za
+     endif
+diff --git a/aera_remote/pc_storage.cpp b/aera_remote/pc_storage.cpp
+index 72c7086..f889eec 100644
+--- a/aera_remote/pc_storage.cpp
++++ b/aera_remote/pc_storage.cpp
+@@ -189,7 +189,7 @@ struct fuse_chan *channel = nullptr;
+ std::thread loop;
+ struct OpenFile {
+   std::string path, pending, read_data;
+-  off_t offset = 0, read_offset = 0;
++  loff_t offset = 0, read_offset = 0;
+   int error = 0;
+ };
+ // Bound outstanding file data to one block per open writer. Only the FUSE loop
+@@ -223,16 +223,16 @@ int Attributes(const char *path, struct stat *info) {
+   info->st_size = reply["size"].asUInt64(); info->st_blksize = kBlock;
+   for (const auto *file : writers)
+     if (file->path == path && !file->pending.empty())
+-      info->st_size = std::max(info->st_size, file->offset + static_cast<off_t>(file->pending.size()));
++      info->st_size = std::max(info->st_size, file->offset + static_cast<loff_t>(file->pending.size()));
+   info->st_blocks = (info->st_size + 511) / 512; info->st_mtime = reply["mtime"].asInt64();
+   return 0;
+ }
+-int List(const char *path, void *buffer, fuse_fill_dir_t fill, off_t offset, fuse_file_info *) {
++int List(const char *path, void *buffer, fuse_fill_dir_t fill, loff_t offset, fuse_file_info *) {
+   Json::Value request = Command("list", path), reply;
+   request["offset"] = Json::Int64(offset);
+   const int result = Channel().Call(request, reply);
+   if (result) return result;
+-  off_t position = offset;
++  loff_t position = offset;
+   for (const auto &entry : reply["entries"]) {
+     const auto name = entry["name"].asString();
+     if (name.empty() || name.find('/') != std::string::npos || name == "..") return -EIO;
+@@ -257,13 +257,13 @@ int Create(const char *path, mode_t, fuse_file_info *info) {
+   const int result = Channel().Call(request, reply);
+   return result ? result : Open(path, info);
+ }
+-int Read(const char *path, char *buffer, size_t size, off_t offset, fuse_file_info *info) {
++int Read(const char *path, char *buffer, size_t size, loff_t offset, fuse_file_info *info) {
+   for (auto *file : writers) if (file->path == path) {
+     const int result = Flush(file); if (result) return result;
+   }
+   auto *file = File(info);
+   if (!file || !Channel().Active()) return -EIO;
+-  if (offset >= file->read_offset && offset < file->read_offset + static_cast<off_t>(file->read_data.size())) {
++  if (offset >= file->read_offset && offset < file->read_offset + static_cast<loff_t>(file->read_data.size())) {
+     const size_t start = offset - file->read_offset;
+     const size_t count = std::min(size, file->read_data.size() - start);
+     memcpy(buffer, file->read_data.data() + start, count); return count;
+@@ -280,7 +280,7 @@ int Read(const char *path, char *buffer, size_t size, off_t offset, fuse_file_in
+   const size_t count = std::min(size, file->read_data.size());
+   memcpy(buffer, file->read_data.data(), count); return count;
+ }
+-int Write(const char *, const char *buffer, size_t size, off_t offset, fuse_file_info *info) {
++int Write(const char *, const char *buffer, size_t size, loff_t offset, fuse_file_info *info) {
+   if (!Channel().Writable()) return -EROFS;
+   auto *file = File(info);
+   if (!file || size > kBlock || !Channel().Active()) return -EIO;
+@@ -294,7 +294,7 @@ int Write(const char *, const char *buffer, size_t size, off_t offset, fuse_file
+     }
+   }
+   for (auto *reader : writers) if (reader->path == file->path) reader->read_data.clear();
+-  if (!file->pending.empty() && (offset != file->offset + static_cast<off_t>(file->pending.size()) ||
++  if (!file->pending.empty() && (offset != file->offset + static_cast<loff_t>(file->pending.size()) ||
+       size > kBlock - file->pending.size())) {
+     const int result = Flush(file); if (result) return result;
+   }
+@@ -319,7 +319,7 @@ int Release(const char *path, fuse_file_info *info) {
+   return result;
+ }
+ int Sync(const char *path, int, fuse_file_info *info) { return Close(path, info); }
+-int Truncate(const char *path, off_t size) {
++int Truncate(const char *path, loff_t size) {
+   if (!Channel().Writable()) return -EROFS;
+   for (auto *file : writers) if (file->path == path) {
+     const int result = Flush(file); if (result) return result;
+diff --git a/nas/native/deadline.c b/nas/native/deadline.c
+index 7cdcb38..26710f1 100644
+--- a/nas/native/deadline.c
++++ b/nas/native/deadline.c
+@@ -15,7 +15,8 @@ static void sample_progress(struct nf_deadline *d, const struct timespec *now) {
+     socklen_t length=sizeof(info);
+     memset(&info,0,sizeof(info));
+     if (getsockopt(d->socket,6,TCP_INFO,&info,&length) ||
+-        length<offsetof(struct tcp_info,tcpi_bytes_received)+sizeof(info.tcpi_bytes_received)) return;
++        /* socklen_t is signed in 32-bit bionic; getsockopt() succeeded, so it is not negative */
++        (size_t)length<offsetof(struct tcp_info,tcpi_bytes_received)+sizeof(info.tcpi_bytes_received)) return;
+     if (info.tcpi_bytes_received!=d->received || info.tcpi_bytes_acked!=d->acknowledged) {
+         d->received=info.tcpi_bytes_received;d->acknowledged=info.tcpi_bytes_acked;
+         d->progress=*now;

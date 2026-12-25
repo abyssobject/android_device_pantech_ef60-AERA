@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Fri, 25 Dec 2026 11:55:58 +0900
+Subject: [PATCH 01/47] frp wipe: keep the full device number and offsets on
+ 32-bit
+
+On 32-bit bionic stat.st_rdev is 64 bits wide while dev_t is 32 bits, so the brace initializer of Target did not compile (narrowing). off_t is 32 bits there as well: use the 64-bit read and write calls.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ aera_frp_wipe.hpp | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/aera_frp_wipe.hpp b/aera_frp_wipe.hpp
+index f2baffc..b8536d8 100644
+--- a/aera_frp_wipe.hpp
++++ b/aera_frp_wipe.hpp
+@@ -19,7 +19,8 @@
+ namespace aera_frp {
+ struct Target {
+   std::string path;
+-  dev_t device = 0;
++  // st_rdev is 64 bits wide on 32-bit bionic, dev_t is not
++  uint64_t device = 0;
+   uint64_t bytes = 0;
+ };
+ 
+@@ -75,7 +76,7 @@ inline bool ZeroAndVerify(int fd, uint64_t bytes) {
+   uint64_t offset = 0;
+   while (offset < bytes) {
+     const size_t count = std::min<uint64_t>(buffer.size(), bytes - offset);
+-    const ssize_t n = pwrite(fd, buffer.data(), count, static_cast<off_t>(offset));
++    const ssize_t n = pwrite64(fd, buffer.data(), count, static_cast<off64_t>(offset));
+     if (n < 0 && errno == EINTR) continue;
+     if (n <= 0) return false;
+     offset += n;
+@@ -84,7 +85,7 @@ inline bool ZeroAndVerify(int fd, uint64_t bytes) {
+   offset = 0;
+   while (offset < bytes) {
+     const size_t count = std::min<uint64_t>(buffer.size(), bytes - offset);
+-    const ssize_t n = pread(fd, buffer.data(), count, static_cast<off_t>(offset));
++    const ssize_t n = pread64(fd, buffer.data(), count, static_cast<off64_t>(offset));
+     if (n < 0 && errno == EINTR) continue;
+     if (n <= 0 || std::any_of(buffer.begin(), buffer.begin() + n,
+                             [](unsigned char c) { return c != 0; })) return false;

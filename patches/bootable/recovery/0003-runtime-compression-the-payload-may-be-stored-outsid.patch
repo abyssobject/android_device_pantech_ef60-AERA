@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Fri, 25 Dec 2026 12:37:52 +0900
+Subject: [PATCH 03/47] runtime compression: the payload may be stored outside
+ the ramdisk
+
+A boot loader with a fixed, small ramdisk area cannot load the packed runtime. With --external-payload the XZ archive is not put into the ramdisk: the image build stores it at the end of the partition, the ramdisk holds offset, size and SHA-256, and init copies and checks it before unpacking (on init, when the block devices exist).
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ runtime_compression/aera-runtime-unpack.sh | 20 +++++++++++++
+ runtime_compression/pack_ramdisk.py        | 34 +++++++++++++++++++---
+ 2 files changed, 50 insertions(+), 4 deletions(-)
+
+diff --git a/runtime_compression/aera-runtime-unpack.sh b/runtime_compression/aera-runtime-unpack.sh
+index 81df2ed..b1f40e2 100644
+--- a/runtime_compression/aera-runtime-unpack.sh
++++ b/runtime_compression/aera-runtime-unpack.sh
+@@ -4,11 +4,31 @@
+ # Invoked synchronously by init before device HAL startup. No /data dependency.
+ BB=/sbin/busybox
+ PAYLOAD=/aera-runtime.tar.xz
++LOCATION=/aera-runtime.location
+ 
+ log() {
+     echo "AERA runtime: $*" > /dev/kmsg 2>/dev/null || true
+ }
+ 
++# A payload stored at the end of a partition (bootloaders with a small ramdisk area):
++# copy it into the root filesystem and accept it only if size and SHA-256 match.
++if [ ! -f "$PAYLOAD" ] && [ -f "$LOCATION" ]; then
++    read -r offset size sum part < "$LOCATION"
++    dev=/dev/block/by-name/$part
++    if ! $BB dd if="$dev" of="$PAYLOAD.part" bs=4096 skip=$((offset / 4096)) \
++            count=$(((size + 4095) / 4096)) 2>/dev/null ||
++        ! $BB truncate -s "$size" "$PAYLOAD.part"; then
++        log "ERROR: cannot read the runtime payload from $dev; bootstrap ADB is retained"
++        exit 1
++    fi
++    if [ "$($BB sha256sum "$PAYLOAD.part" | $BB cut -d" " -f1)" != "$sum" ]; then
++        log "ERROR: runtime payload in $dev does not belong to this image"
++        $BB rm -f "$PAYLOAD.part"
++        exit 1
++    fi
++    $BB mv "$PAYLOAD.part" "$PAYLOAD"
++fi
++
+ # Compatibility with a recovery ramdisk repacked into ordinary files.
+ if [ ! -f "$PAYLOAD" ]; then
+     if [ -x /system/bin/recovery ]; then
+diff --git a/runtime_compression/pack_ramdisk.py b/runtime_compression/pack_ramdisk.py
+index c96d861..5ddb869 100755
+--- a/runtime_compression/pack_ramdisk.py
++++ b/runtime_compression/pack_ramdisk.py
+@@ -21,6 +21,9 @@ from dataclasses import dataclass
+ 
+ PAYLOAD = "aera-runtime.tar.xz"
+ BOOTSTRAP = "aera-runtime-unpack.sh"
++# Where the payload is when it is stored outside the ramdisk: offset, size, SHA-256
++# and the name of the partition.
++LOCATION = "aera-runtime.location"
+ # First-stage init detects recovery with access("/system/bin/recovery", F_OK),
+ # before early-init can unpack anything. Keep the real executable intact, also
+ # preserving running-root checksum/repacking behavior. Its libraries are only
+@@ -252,9 +255,15 @@ def prepare_bootstrap(entries):
+     return files
+ 
+ 
+-def transform(data):
++def transform(data, external=None):
++    """external: (payload file to write, partition name, partition size). The payload is
++    then not part of the ramdisk; the caller stores it at the end of the partition."""
+     entries = parse_cpio(data)
+     files = prepare_bootstrap(entries)
++    if external:
++        # the partition is read after ueventd has finished its cold boot
++        rc = files["init.recovery.aera-runtime.rc"]
++        rc.data = rc.data.replace(b"on early-init", b"on init")
+     protect = protected_paths(files)
+     recovery = files.get(RECOVERY)
+     if not recovery or not stat.S_ISREG(recovery.fields[1]) or not recovery.data:
+@@ -294,7 +303,15 @@ def transform(data):
+     result = [e for e in entries if e.name not in chosen and e.name != "TRAILER!!!"]
+     inode = max(e.fields[0] for e in entries) + 1
+     fields = [inode, stat.S_IFREG | 0o444, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+-    result.append(Entry(PAYLOAD, fields, payload))
++    if external:
++        path, partition, partition_size = external
++        offset = partition_size - ((len(payload) + 4095) & ~4095)
++        pathlib.Path(path).write_bytes(payload)
++        location = "%d %d %s %s\n" % (offset, len(payload),
++                                      hashlib.sha256(payload).hexdigest(), partition)
++        result.append(Entry(LOCATION, fields, location.encode()))
++    else:
++        result.append(Entry(PAYLOAD, fields, payload))
+     by_name = {e.name: e for e in result}
+     for manifest in ("ramdisk-files.txt", "ramdisk-files.sha256sum"):
+         if manifest not in by_name:
+@@ -316,6 +333,9 @@ def main():
+     parser.add_argument("--mkbootfs")
+     parser.add_argument("--input-cpio")
+     parser.add_argument("--output-cpio")
++    parser.add_argument("--external-payload")
++    parser.add_argument("--partition", default="recovery")
++    parser.add_argument("--partition-size", type=int)
+     parser.add_argument("args", nargs=argparse.REMAINDER)
+     native_args = sys.argv[1:]
+     direct_wrapper = bool(native_args) and native_args[0] not in (
+@@ -335,7 +355,8 @@ def main():
+             # change a generic/vendor ramdisk if its recipe inherits this one.
+             raise SystemExit(subprocess.run([str(native)] + native_args).returncode)
+         options = argparse.Namespace(mkbootfs=str(native), input_cpio=None,
+-                                     output_cpio=None, args=native_args)
++                                     output_cpio=None, args=native_args,
++                                     external_payload=None)
+     else:
+         options = parser.parse_args()
+     if options.input_cpio:
+@@ -346,7 +367,12 @@ def main():
+         argv = options.args[1:] if options.args[:1] == ["--"] else options.args
+         process = subprocess.run([options.mkbootfs] + argv, stdout=subprocess.PIPE, check=True)
+         original = process.stdout
+-    packed, summary = transform(original)
++    external = None
++    if options.external_payload:
++        if not options.partition_size:
++            parser.error("--external-payload needs --partition-size")
++        external = (options.external_payload, options.partition, options.partition_size)
++    packed, summary = transform(original, external)
+     print("AERA runtime: %d files, %.2f MB -> %.2f MB XZ; bootstrap closure preserved" %
+           (summary["files_packed"], summary["raw_bytes_packed"] / 1000000,
+            summary["xz_bytes"] / 1000000), file=sys.stderr)

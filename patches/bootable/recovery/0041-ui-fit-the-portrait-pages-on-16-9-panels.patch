@@ -1,0 +1,457 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Fri, 25 Dec 2026 19:35:18 +0900
+Subject: [PATCH 41/47] ui: fit the portrait pages on 16:9 panels
+
+A 1080x1920 panel shows the 1440 wide canvas 2560 units high. The portrait
+pages place things for a canvas of 3120 or more, so on such a panel the Menu
+had no About and Reboot cards, Format Data had no Format and Cancel buttons,
+the unlock page had no Skip (or, with a PIN, no Unlock) button on screen, and
+the lists of Files, Mounts, Recovery log, Android users, About and Reboot
+ended below the screen.
+
+widgets::HeightShortfall() is what such a page lacks: the fixed heights and
+bottom anchored positions give that up, Format Data scrolls its controls, and
+the unlock page takes the room from the empty bands above and below the input
+area. Canvases of 3120 units and more are laid out as before.
+
+ui_check --short-panel renders the pages at 1440x2560 and fails when anything
+is off screen; the wide layout tests now include that size.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ aeraui/components/ui_components.hpp  |  28 ++++++
+ aeraui/scenes/about_scene.cpp        |   2 +-
+ aeraui/scenes/browser_scene.cpp      |   2 +-
+ aeraui/scenes/decrypt_scene.cpp      |  16 +++-
+ aeraui/scenes/home_scene.cpp         |   2 +-
+ aeraui/scenes/nas_scene.cpp          |   2 +-
+ aeraui/scenes/plugin_scene.cpp       |   2 +-
+ aeraui/scenes/reboot_scene.cpp       |   2 +-
+ aeraui/scenes/root_manager_scene.cpp |   2 +-
+ aeraui/scenes/tool_scene.cpp         |  18 ++--
+ aeraui/tests/nas_ui_test.cpp         |   4 +-
+ aeraui/tests/ui_check.cpp            | 134 ++++++++++++++++++++++++++-
+ 12 files changed, 192 insertions(+), 22 deletions(-)
+
+diff --git a/aeraui/components/ui_components.hpp b/aeraui/components/ui_components.hpp
+index 9eadeec..21efcc5 100644
+--- a/aeraui/components/ui_components.hpp
++++ b/aeraui/components/ui_components.hpp
+@@ -70,6 +70,14 @@ inline int ContentWidth(lv_obj_t *object) {
+   return ScreenWidth(object) - 2 * ContentMargin;
+ }
+ 
++// Portrait pages are drawn for a canvas 3168 units high (3120 on the shortest
++// panels in mind so far). A 16:9 panel only gives 2560. This is the height a
++// page with fixed positions has to take up there; 0 on the taller canvases.
++inline int HeightShortfall(lv_obj_t *screen) {
++  const int height = static_cast<int>(lv_obj_get_height(screen));
++  return Landscape(screen) || height >= 3120 ? 0 : 3168 - height;
++}
++
+ inline bool DismissModal(lv_obj_t *screen) {
+   if (text_edit::Dismiss(screen)) return true;
+   for (int i = static_cast<int>(lv_obj_get_child_count(screen)) - 1; i >= 0; --i) {
+@@ -521,6 +529,26 @@ inline lv_obj_t *Scroll(lv_obj_t *parent, int y, int height) {
+   return list;
+ }
+ 
++// For a page whose controls cannot all fit on a short canvas: moves what the
++// screen created from child number `first` on into a list that starts at `top`,
++// ends above the navigation dock and scrolls. Positions stay the same.
++inline lv_obj_t *ScrollTail(lv_obj_t *screen, uint32_t first, int top) {
++  lv_obj_update_layout(screen);
++  auto *list = Scroll(screen, top,
++                      static_cast<int>(lv_obj_get_height(screen)) - top -
++                          NavigationHeight(screen) - 28);
++  lv_obj_set_x(list, 0);
++  lv_obj_set_width(list, lv_obj_get_width(screen));
++  lv_obj_move_to_index(list, static_cast<int32_t>(first));
++  while (lv_obj_get_child_count(screen) > first + 1) {
++    auto *child = lv_obj_get_child(screen, first + 1);
++    const int y = lv_obj_get_y(child);
++    lv_obj_set_parent(child, list);
++    lv_obj_set_y(child, y - top);
++  }
++  return list;
++}
++
+ inline lv_obj_t *Row(lv_obj_t *parent, int y, const char *symbol,
+                      const std::string &title, const std::string &detail,
+                      Handler action, const char *trailing = LV_SYMBOL_RIGHT,
+diff --git a/aeraui/scenes/about_scene.cpp b/aeraui/scenes/about_scene.cpp
+index 7ea8646..38370f6 100644
+--- a/aeraui/scenes/about_scene.cpp
++++ b/aeraui/scenes/about_scene.cpp
+@@ -332,7 +332,7 @@ void BuildAboutScene(lv_obj_t *screen, ActionCallback callback, void *context) {
+          callback, context);
+   const bool landscape = Landscape(screen);
+   auto *content = Scroll(screen, landscape ? 330 : 446,
+-                         landscape ? 900 : 2440);
++                         landscape ? 900 : 2440 - HeightShortfall(screen));
+   lv_obj_set_style_pad_bottom(content, 40, 0);
+ 
+   const std::string version = OrUnknown(RecoveryVersion());
+diff --git a/aeraui/scenes/browser_scene.cpp b/aeraui/scenes/browser_scene.cpp
+index 3a2d4a9..5e2a36e 100644
+--- a/aeraui/scenes/browser_scene.cpp
++++ b/aeraui/scenes/browser_scene.cpp
+@@ -310,7 +310,7 @@ void BuildBrowserScene(lv_obj_t *screen, ActionCallback callback, void *context)
+ 
+   state->list = lv_obj_create(screen);
+   lv_obj_set_pos(state->list, 64, 584);
+-  lv_obj_set_size(state->list, page_width, 2380);
++  lv_obj_set_size(state->list, page_width, 2380 - HeightShortfall(screen));
+   lv_obj_set_style_radius(state->list, 0, 0);
+   lv_obj_set_style_bg_opa(state->list, LV_OPA_TRANSP, 0);
+   lv_obj_set_style_border_width(state->list, 0, 0);
+diff --git a/aeraui/scenes/decrypt_scene.cpp b/aeraui/scenes/decrypt_scene.cpp
+index 94f1a95..b68b890 100644
+--- a/aeraui/scenes/decrypt_scene.cpp
++++ b/aeraui/scenes/decrypt_scene.cpp
+@@ -642,11 +642,17 @@ DecryptScene BuildDecryptScene(lv_obj_t *screen, int credential_type,
+       &lv_font_montserrat_32, kMuted);
+   lv_obj_align(subtitle, LV_ALIGN_TOP_MID, 0, 672);
+ 
++  const bool short_canvas = widgets::HeightShortfall(screen) > 0;
++  const int panel_lift = short_canvas ? 144 : 0;
++  // The PIN keypad reaches lower (1412) than the password keyboard and the
++  // pattern, so its buttons can only move up to just below it.
++  const int button_lift = !short_canvas ? 0 : pin ? 60 : 278;
++
+   lv_obj_t *panel = lv_obj_create(screen);
+   Clear(panel);
+   lv_obj_set_pos(panel, (static_cast<int>(lv_obj_get_width(screen)) - 1184) / 2,
+-                 pin ? 780 : 740);
+-  lv_obj_set_size(panel, 1184, 2260);
++                 (pin ? 780 : 740) - panel_lift);
++  lv_obj_set_size(panel, 1184, 2260 - widgets::HeightShortfall(screen) + panel_lift);
+   lv_obj_set_style_pad_all(panel, 0, 0);
+ 
+   state->status = Label(panel,
+@@ -664,7 +670,7 @@ DecryptScene BuildDecryptScene(lv_obj_t *screen, int credential_type,
+ 
+   state->submit =
+       MakeButton(panel, state->screen_lock ? "Unlock" : state->secondary ? "Unlock user" : "Unlock storage", kAccent, kCanvas);
+-  lv_obj_set_pos(state->submit, 86, pin ? 1510 : 1818);
++  lv_obj_set_pos(state->submit, 86, (pin ? 1510 : 1818) - button_lift);
+   lv_obj_set_size(state->submit, 1012, 142);
+   lv_obj_set_style_radius(state->submit, 71, 0);
+   state->submit_label = lv_obj_get_child(state->submit, 0);
+@@ -679,7 +685,7 @@ DecryptScene BuildDecryptScene(lv_obj_t *screen, int credential_type,
+   lv_obj_t *skip = MakeButton(panel, state->screen_lock ? "Cancel" : "Skip for now", kCanvas,
+                               kMutedStrong);
+   lv_obj_set_style_bg_opa(skip, LV_OPA_TRANSP, 0);
+-  lv_obj_set_pos(skip, 86, pin ? 1690 : 1990);
++  lv_obj_set_pos(skip, 86, (pin ? 1690 : 1990) - button_lift);
+   lv_obj_set_size(skip, 1012, 132);
+   Bind(skip, Action::kDecryptSkip, state);
+ 
+@@ -691,7 +697,7 @@ DecryptScene BuildDecryptScene(lv_obj_t *screen, int credential_type,
+       &lv_font_montserrat_24, kDim);
+   lv_obj_set_width(hint, 1184);
+   lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
+-  lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, pin ? -340 : -70);
++  lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, pin && !short_canvas ? -340 : -70);
+ 
+   AnimateEnter(emblem, 0, 16);
+   AnimateEnter(title, 30, 20);
+diff --git a/aeraui/scenes/home_scene.cpp b/aeraui/scenes/home_scene.cpp
+index b7c5be8..84baeba 100644
+--- a/aeraui/scenes/home_scene.cpp
++++ b/aeraui/scenes/home_scene.cpp
+@@ -3075,7 +3075,7 @@ static void BuildFilesSurface(lv_obj_t *screen, ActionCallback callback, void *c
+   // The file surface reaches the physical bottom. Navigation is a foreground
+   // overlay, while bottom padding keeps the final entry scrollable above it.
+   state->list = Scroll(screen, landscape ? 500 : 826,
+-                       landscape ? 940 : 2342);
++                       landscape ? 940 : 2342 - HeightShortfall(screen));
+   lv_obj_set_style_pad_bottom(state->list, landscape ? 190 : 242, 0);
+   if (!state->picking) Navigation(screen, Action::kNone, callback, context);
+   Populate(state);
+diff --git a/aeraui/scenes/nas_scene.cpp b/aeraui/scenes/nas_scene.cpp
+index f07523e..6cd7290 100644
+--- a/aeraui/scenes/nas_scene.cpp
++++ b/aeraui/scenes/nas_scene.cpp
+@@ -1164,7 +1164,7 @@ NasScene BuildNasScene(lv_obj_t *screen, ActionCallback callback,
+   lv_obj_set_pos(caption, landscape ? 1580 : 80,
+                  landscape ? 306 : 826);
+   state->scene.list = Scroll(screen, landscape ? 350 : 880,
+-                             landscape ? 900 : 1964);
++                             landscape ? 900 : 1964 - HeightShortfall(screen));
+   if (landscape) {
+     lv_obj_set_x(state->scene.list, 1560);
+     lv_obj_set_width(state->scene.list, 1544);
+diff --git a/aeraui/scenes/plugin_scene.cpp b/aeraui/scenes/plugin_scene.cpp
+index 076899f..64c86e7 100644
+--- a/aeraui/scenes/plugin_scene.cpp
++++ b/aeraui/scenes/plugin_scene.cpp
+@@ -621,7 +621,7 @@ PluginScene BuildPluginScene(lv_obj_t *screen, ActionCallback callback, void *co
+   lv_obj_set_style_bg_color(state->scene.progress, kMainPanel, LV_PART_MAIN);
+   lv_obj_set_style_bg_color(state->scene.progress, kAccent, LV_PART_INDICATOR);
+   lv_obj_add_flag(state->scene.progress, LV_OBJ_FLAG_HIDDEN);
+-  state->scene.list = Scroll(screen, 820, 1600);
++  state->scene.list = Scroll(screen, 820, 1600 - HeightShortfall(screen));
+   lv_obj_set_style_pad_bottom(state->scene.list, 28, 0);
+   lv_obj_set_scrollbar_mode(state->scene.list, LV_SCROLLBAR_MODE_AUTO);
+   Navigation(screen, Action::kNone, callback, context);
+diff --git a/aeraui/scenes/reboot_scene.cpp b/aeraui/scenes/reboot_scene.cpp
+index a8953f4..bae4baf 100644
+--- a/aeraui/scenes/reboot_scene.cpp
++++ b/aeraui/scenes/reboot_scene.cpp
+@@ -172,7 +172,7 @@ void BuildRebootScene(lv_obj_t *screen, ActionCallback callback, void *context)
+     {LV_SYMBOL_USB, "Fastbootd", "Userspace fastboot for logical partitions", Action::kRebootFastbootd},
+     {LV_SYMBOL_POWER, "Power off", "Turn off the device", Action::kPowerOff}}};
+   auto *list = Scroll(screen, landscape ? 392 : (has_slots ? 948 : 510),
+-                      landscape ? 820 : 1730);
++                      landscape ? 820 : 1730 - HeightShortfall(screen));
+   if (landscape) {
+     lv_obj_set_x(list, has_slots ? 1436 : 64);
+     lv_obj_set_width(list, has_slots ? 1668 : 3040);
+diff --git a/aeraui/scenes/root_manager_scene.cpp b/aeraui/scenes/root_manager_scene.cpp
+index 4a24878..3b9dd9f 100644
+--- a/aeraui/scenes/root_manager_scene.cpp
++++ b/aeraui/scenes/root_manager_scene.cpp
+@@ -462,7 +462,7 @@ void BuildRootManagerScene(lv_obj_t *screen, ActionCallback callback, void *cont
+   Header(screen, "Root Manager", "Kernel patching and module control, powered by ksud.",
+          callback, context);
+   const bool landscape = Landscape(screen);
+-  state->list = Scroll(screen, landscape ? 340 : 452, landscape ? 1040 : 2320);
++  state->list = Scroll(screen, landscape ? 340 : 452, landscape ? 1040 : 2320 - HeightShortfall(screen));
+   // Width of the cards below. Landscape keeps its fixed width.
+   const int list_width = landscape ? 1312 : PageWidth(screen);
+ 
+diff --git a/aeraui/scenes/tool_scene.cpp b/aeraui/scenes/tool_scene.cpp
+index fb0cf60..084df75 100644
+--- a/aeraui/scenes/tool_scene.cpp
++++ b/aeraui/scenes/tool_scene.cpp
+@@ -949,6 +949,7 @@ void BuildFormatData(Tools *state, bool fastboot_mode = false) {
+   if (!fastboot_mode) WipeTabs(state);
+   const bool landscape = Landscape(state->screen);
+   const int mode_offset = fastboot_mode ? 0 : (landscape ? 80 : 56);
++  const uint32_t controls = lv_obj_get_child_count(state->screen);
+   auto *title = Label(state->screen, "Erase all internal data", &lv_font_montserrat_48, kRed);
+   lv_obj_set_pos(title, 80, (landscape ? 480 : 654) + mode_offset);
+   auto *warning = Label(state->screen,
+@@ -1020,6 +1021,10 @@ void BuildFormatData(Tools *state, bool fastboot_mode = false) {
+   lv_obj_set_pos(cancel, landscape ? 570 : 80,
+                  (landscape ? 1140 : 2770) + (landscape ? mode_offset : 0));
+   lv_obj_set_size(cancel, landscape ? 450 : ContentWidth(state->screen), landscape ? 132 : 112);
++  // Warning, confirmation, keyboard and both buttons are taller than a 16:9
++  // canvas: scroll them there, below the header and the tabs.
++  if (HeightShortfall(state->screen) > 0)
++    ScrollTail(state->screen, controls, 630 + mode_offset);
+ }
+ 
+ lv_obj_t *WorkflowModeCard(lv_obj_t *parent, int x, int y, int width,
+@@ -1161,7 +1166,7 @@ void BuildMounts(Tools *state) {
+   Header(state->screen, "Mounts", "Manage the device's recovery volumes.", state->callback, state->context);
+   const bool landscape = Landscape(state->screen);
+   state->list = Scroll(state->screen, landscape ? 340 : 510,
+-                       landscape ? 900 : 2260);
++                       landscape ? 900 : 2260 - HeightShortfall(state->screen));
+   lv_obj_update_layout(state->list);
+   const int row_width = std::max(600, static_cast<int>(lv_obj_get_width(state->list)));
+ 
+@@ -3576,7 +3581,7 @@ void BuildLogs(Tools *state) {
+   Header(state->screen, "Recovery log", "Latest output from this recovery session.", state->callback, state->context);
+   const bool landscape = Landscape(state->screen);
+   state->list = Scroll(state->screen, landscape ? 490 : 620,
+-                       landscape ? 760 : 2130);
++                       landscape ? 760 : 2130 - HeightShortfall(state->screen));
+   auto *text = Label(state->list, ReadLog().c_str(), &lv_font_montserrat_24, kMutedStrong);
+   lv_obj_set_width(text, PageWidth(state->screen) - 42);
+   auto *refresh = Button(state->screen, "Refresh", [state, text] {
+@@ -3651,7 +3656,7 @@ void BuildUsers(Tools *state) {
+          state->callback, state->context);
+   const bool landscape = Landscape(state->screen);
+   state->list = Scroll(state->screen, landscape ? 340 : 452,
+-                       landscape ? 930 : 2290);
++                       landscape ? 930 : 2290 - HeightShortfall(state->screen));
+   const auto users = RecoveryAndroidUsers();
+   lv_obj_update_layout(state->list);
+   const int row_width =
+@@ -3705,8 +3710,9 @@ void BuildMenu(Tools *state) {
+   // Utility cards scroll. About and Reboot are full-width destinations pinned
+   // above Navigation, with About immediately above the final Reboot action.
+   const bool landscape = Landscape(state->screen);
++  const int shortfall = HeightShortfall(state->screen);
+   state->list = Scroll(state->screen, landscape ? 340 : 452,
+-                       landscape ? 438 : 1900);
++                       landscape ? 438 : 1900 - shortfall);
+   struct Item { const char *icon, *title, *detail; Action action; };
+   const std::array<Item, 12> items{{
+     {LV_SYMBOL_DRIVE, "Mounts", "Mount or unmount recovery volumes", Action::kMounts},
+@@ -3740,8 +3746,8 @@ void BuildMenu(Tools *state) {
+     const int card_width = landscape ? 992 : (page_width - 32) / 2;
+     const int card_step = landscape ? 284 : 306;
+     const int card_height = landscape ? 260 : 280;
+-    const int pinned_y = about ? (landscape ? 798 : 2398)
+-                               : (landscape ? 1010 : 2648);
++    const int pinned_y = about ? (landscape ? 798 : 2398 - shortfall)
++                               : (landscape ? 1010 : 2648 - shortfall);
+     lv_obj_set_pos(card, pinned ? 64 : column * (landscape ? 1016 : card_width + 32),
+                    pinned ? pinned_y : row * card_step);
+     lv_obj_set_size(card, pinned ? (landscape ? 3040 : page_width) : card_width,
+diff --git a/aeraui/tests/nas_ui_test.cpp b/aeraui/tests/nas_ui_test.cpp
+index f8cb0d4..96b6ba8 100644
+--- a/aeraui/tests/nas_ui_test.cpp
++++ b/aeraui/tests/nas_ui_test.cpp
+@@ -143,8 +143,8 @@ int main(int argc, char **argv) {
+   });
+   auto *home = lv_screen_active();
+   if (argc > 1 && !strcmp(argv[1], "--wide-layout")) {
+-    const std::array<std::pair<int, int>, 4> resolutions{{
+-        {1440, 3168}, {1980, 3168}, {2160, 3840}, {2560, 3200}}};
++    const std::array<std::pair<int, int>, 5> resolutions{{
++        {1440, 2560}, {1440, 3168}, {1980, 3168}, {2160, 3840}, {2560, 3200}}};
+     frame.resize(3840 * 3840 * 4);
+     lv_display_set_buffers(display, frame.data(), nullptr, frame.size(), LV_DISPLAY_RENDER_MODE_DIRECT);
+     int cases = 0;
+diff --git a/aeraui/tests/ui_check.cpp b/aeraui/tests/ui_check.cpp
+index 6bf31dd..f06f625 100644
+--- a/aeraui/tests/ui_check.cpp
++++ b/aeraui/tests/ui_check.cpp
+@@ -782,9 +782,139 @@ int main(int argc,char **argv) {
+     assert(png_image_write_to_file(&image,path,0,frame.data(),0,nullptr));
+   };
+   auto *screen=lv_screen_active();
++  if (!strcmp(argv[1], "--short-panel")) {
++    // 16:9 panels give the 1440-wide canvas a height of 2560. Everything a page
++    // shows must be on screen, or inside a list that can scroll it into view.
++    // AERA_LANDSCAPE=1 checks the same pages with the panel turned.
++    const bool turned = getenv("AERA_LANDSCAPE") != nullptr;
++    const int kWidth = turned ? 2560 : 1440, kHeight = turned ? 1440 : 2560;
++    lv_display_set_resolution(display, kWidth, kHeight);
++    if (!gpu_test::enabled)
++      lv_display_set_buffers(display, frame.data(), nullptr, frame.size(),
++                             LV_DISPLAY_RENDER_MODE_DIRECT);
++    const char *shots = getenv("AERA_SHOT_DIR");
++    int clipped = 0;
++    auto inspect = [&](lv_obj_t *page, const char *name) {
++      lv_screen_load(page); Tick(60);
++      std::function<void(lv_obj_t *)> walk = [&](lv_obj_t *parent) {
++        for (uint32_t i = 0; i < lv_obj_get_child_count(parent); ++i) {
++          auto *child = lv_obj_get_child(parent, i);
++          // Not lv_obj_is_visible(): that is false for an object entirely
++          // outside the screen, which is what this check looks for.
++          if (lv_obj_has_flag(child, LV_OBJ_FLAG_HIDDEN)) continue;
++          const auto area = Bounds(child);
++          if (lv_obj_get_scroll_bottom(child) > 0 &&
++              lv_obj_has_flag(child, LV_OBJ_FLAG_SCROLLABLE)) {
++            if (area.x2 >= kWidth) {
++              printf("CLIP %s: list right %d\n", name, static_cast<int>(area.x2));
++              ++clipped;
++            }
++            const int hidden = area.y2 - (kHeight - 1) -
++                               lv_obj_get_style_pad_bottom(child, LV_PART_MAIN);
++            if (hidden > 0) {
++              printf("CLIP %s: list bottom %d\n", name, static_cast<int>(area.y2));
++              ++clipped;
++            }
++            continue;
++          }
++          if ((area.y2 >= kHeight && area.y1 > 0) ||
++              (area.x2 >= kWidth && area.x1 > 0)) {
++            auto *label = lv_obj_check_type(child, &lv_label_class)
++                              ? child : FindType(child, &lv_label_class);
++            printf("CLIP %s: x %d..%d y %d..%d %.40s\n", name, static_cast<int>(area.x1),
++                   static_cast<int>(area.x2), static_cast<int>(area.y1),
++                   static_cast<int>(area.y2),
++                   label ? lv_label_get_text(label) : "");
++            ++clipped;
++            continue;
++          }
++          walk(child);
++        }
++      };
++      walk(page);
++      if (shots != nullptr)
++        save((std::string(shots) + "/" + name + ".png").c_str(), 2);
++      lv_screen_load(screen); lv_obj_delete(page); Tick(1);
++    };
++    const std::pair<Action, const char *> tools[] = {
++        {Action::kSettings, "menu"}, {Action::kBackup, "backup"},
++        {Action::kRestore, "restore"}, {Action::kWipe, "wipe"},
++        {Action::kFormatData, "format-data"}, {Action::kMounts, "mounts"},
++        {Action::kLogs, "logs"}, {Action::kPreferences, "preferences"},
++        {Action::kLanguage, "language"}, {Action::kTheme, "theme"},
++        {Action::kThemeAppearance, "theme-appearance"},
++        {Action::kThemeWallpaper, "theme-wallpaper"},
++        {Action::kThemeHome, "theme-home"},
++        {Action::kThemeTypography, "theme-typography"},
++        {Action::kThemeNavigation, "theme-navigation"},
++        {Action::kThemeLock, "theme-lock"},
++        {Action::kPcConnection, "pc-connection"}, {Action::kUsers, "users"},
++        {Action::kStatusBar, "status-bar"},
++        {Action::kTemperatures, "temperatures"},
++        {Action::kBrowsePackages, "packages"}};
++    for (const auto &tool : tools) {
++      auto *page = lv_obj_create(nullptr);
++      BuildToolScene(page, tool.first, RecordAction, nullptr);
++      inspect(page, tool.second);
++    }
++    using Builder = void (*)(lv_obj_t *, ActionCallback, void *);
++    const std::pair<Builder, const char *> scenes[] = {
++        {BuildHomeScene, "home"}, {BuildFilesScene, "files"},
++        {BuildTerminalScene, "terminal"}, {BuildRebootScene, "reboot"},
++        {BuildAboutScene, "about"}, {BuildSideloadScene, "sideload"},
++        {BuildDeveloperScene, "developer"},
++        {BuildMobileDataScene, "mobile-data"},
++        {BuildAndroidAdbRescueScene, "adb-rescue"}};
++    for (const auto &entry : scenes) {
++      auto *page = lv_obj_create(nullptr);
++      entry.first(page, RecordAction, nullptr);
++      inspect(page, entry.second);
++    }
++    {
++      auto *page = lv_obj_create(nullptr);
++      BuildUpdateScene(page, RecordAction, nullptr);
++      inspect(page, "update");
++      page = lv_obj_create(nullptr);
++      BuildWifiScene(page, RecordAction, nullptr);
++      inspect(page, "wifi");
++      if (getenv("AERA_SKIP_DECRYPT") == nullptr) {
++      page = lv_obj_create(nullptr);
++      BuildDecryptScene(page, 2, true, 0, 3, RecordAction, nullptr);
++      inspect(page, "decrypt-pattern");
++      page = lv_obj_create(nullptr);
++      BuildDecryptScene(page, 1, true, 0, 3, RecordAction, nullptr);
++      inspect(page, "decrypt-password");
++      }
++      page = lv_obj_create(nullptr);
++      BuildLockScene(page, RecordAction, nullptr);
++      inspect(page, "lock");
++      page = lv_obj_create(nullptr);
++      BuildDecryptScene(page, 3, true, 0, 3, RecordAction, nullptr);
++      inspect(page, "decrypt-pin");
++      page = lv_obj_create(nullptr);
++      BuildOperationScene(page, (file_root + "/package.zip").c_str(),
++                          RecordAction, nullptr);
++      inspect(page, "install");
++      for (auto job : {Job::kBackup, Job::kFormatData}) {
++        JobRequest request;
++        request.job = job; request.title = "Operation"; request.path = "/data";
++        page = lv_obj_create(nullptr);
++        auto operation = BuildJobScene(page, request, RecordAction, nullptr);
++        const bool backup = job == Job::kBackup;
++        inspect(page, backup ? "job-running" : "job-running-format");
++        page = lv_obj_create(nullptr);
++        operation = BuildJobScene(page, request, RecordAction, nullptr);
++        CompleteOperationScene(operation, !backup, "Finished", 1000);
++        inspect(page, backup ? "job-failed" : "job-done");
++      }
++    }
++    lv_deinit(); std::filesystem::remove_all(backup_root);
++    printf("Short panel: %d clipped elements.\n", clipped);
++    return clipped ? 1 : 0;
++  }
+   if (!strcmp(argv[1], "--wide-layout")) {
+-    const std::array<std::pair<int, int>, 4> resolutions{{
+-        {1440, 3168}, {1980, 3168}, {2160, 3840}, {2560, 3200}}};
++    const std::array<std::pair<int, int>, 5> resolutions{{
++        {1440, 2560}, {1440, 3168}, {1980, 3168}, {2160, 3840}, {2560, 3200}}};
+     frame.resize(3840 * 3840 * 4);
+     lv_display_set_buffers(display, frame.data(), nullptr, frame.size(), LV_DISPLAY_RENDER_MODE_DIRECT);
+     int reboot_cases = 0, page_cases = 0;

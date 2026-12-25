@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Fri, 25 Dec 2026 16:12:52 +0900
+Subject: [PATCH 36/47] recovery: keep the corrected clock when replacing an
+ earlier process
+
+Reset_Clock() set the build date on every start, while the correction after it
+only runs for the first one.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ twrp-functions.cpp | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/twrp-functions.cpp b/twrp-functions.cpp
+index e0c1152..d540395 100755
+--- a/twrp-functions.cpp
++++ b/twrp-functions.cpp
+@@ -4694,6 +4694,10 @@ void TWFunc::Dump_Current_Settings(void)
+ void TWFunc::Reset_Clock(void)
+ {
+ #ifdef QCOM_RTC_FIX
++   // Only a boot starts from the build date. A process that replaces an earlier one inherits a
++   // corrected clock, and the correction is not repeated for it.
++   if (!android::base::GetProperty("aera.crash_counter", "").empty())
++      return;
+    string aera_build_date_utc = TWFunc::File_Property_Get (Aera_Cfg, "ro.build.date.utc_aera");
+    if (!aera_build_date_utc.empty())
+       {

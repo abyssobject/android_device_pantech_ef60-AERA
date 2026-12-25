@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Fri, 25 Dec 2026 22:24:09 +0900
+Subject: [PATCH 46/47] ui: live fastbootd on devices without dynamic
+ partitions
+
+Fastbootd flashes physical partitions as well. Without Super there is nothing
+to release or rebuild; refusing left the reboot menu entry doing nothing.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ aeraui/platform/aera_backend.cpp | 13 +++++++------
+ 1 file changed, 7 insertions(+), 6 deletions(-)
+
+diff --git a/aeraui/platform/aera_backend.cpp b/aeraui/platform/aera_backend.cpp
+index b081784..ec7b355 100644
+--- a/aeraui/platform/aera_backend.cpp
++++ b/aeraui/platform/aera_backend.cpp
+@@ -724,10 +724,10 @@ bool RecoveryEnterFastbootd() {
+   RecoveryShutdownScreenFingerprint();
+   aera::mobile::StorageLease mobile_lease;
+   if (!mobile_lease) return false;
+-  if (!android::base::GetBoolProperty("ro.boot.dynamic_partitions", false)) {
+-    LOGERR("AERA live fastbootd: dynamic partitions are unavailable.\n");
+-    return false;
+-  }
++  // Fastbootd flashes physical partitions too; only a device with Super has
++  // logical ones that must be released first.
++  const bool dynamic_partitions =
++      android::base::GetBoolProperty("ro.boot.dynamic_partitions", false);
+ 
+   // Remember whether device-specific post-decryption resources were active.
+   // Unmapping Super necessarily tears down stock vendor/odm bind mounts, so
+@@ -740,7 +740,7 @@ bool RecoveryEnterFastbootd() {
+   TWFunc::Toggle_MTP(false);
+   property_set("sys.usb.config", "none");
+   usleep(200000);
+-  if (!PartitionManager.Unmap_Super_Devices(true)) {
++  if (dynamic_partitions && !PartitionManager.Unmap_Super_Devices(true)) {
+     LOGERR("AERA live fastbootd: could not release dynamic partitions.\n");
+     PartitionManager.Setup_Super_Devices();
+     PartitionManager.Prepare_All_Super_Volumes();
+@@ -793,7 +793,8 @@ bool RecoveryLeaveFastbootd(bool initialize_recovery) {
+   property_set("service.adb.aera_wifi_only", "0");
+   property_set(kFastbootProtocolProperty, "usb");
+ 
+-  PartitionManager.Setup_Super_Devices();
++  if (android::base::GetBoolProperty("ro.boot.dynamic_partitions", false))
++    PartitionManager.Setup_Super_Devices();
+   if (!PartitionManager.Prepare_All_Super_Volumes(initialize_recovery)) {
+     LOGERR("AERA live fastbootd: could not restore dynamic partitions.\n");
+     PartitionManager.Unmap_Super_Devices(true);
