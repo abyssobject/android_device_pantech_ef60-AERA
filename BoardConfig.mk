@@ -102,6 +102,10 @@ TW_NO_EXFAT_FUSE := true
 TW_INCLUDE_NTFS_3G := true
 # The RTC is a read-only counter. The ROM (ef60-timekeepd) saves the seconds to add to it.
 TW_RTC_OFFSET_FILE := /data/vendor/ef60_time/offset
+
+# The vibrator is an input force-feedback device (pm8xxx_vib_ffmemless), there is no
+# timed_output or vibrator HAL in recovery.
+TW_SUPPORT_INPUT_FF_HAPTICS := true
 # recovery/root has its own init.recovery.usb.rc (configfs)
 TW_EXCLUDE_DEFAULT_USB_INIT := true
 TW_USE_TOOLBOX := true
