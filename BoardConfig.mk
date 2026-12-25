@@ -143,6 +143,8 @@ TARGET_RECOVERY_DEVICE_MODULES += \
 RECOVERY_BINARY_SOURCE_FILES += \
     $(TARGET_OUT_EXECUTABLES)/ef60.keymint.recovery \
     $(TARGET_OUT_EXECUTABLES)/ef60.gatekeeper.recovery
+# the wpa_supplicant of the recovery is the vendor build and links the vendor libnl
+RECOVERY_LIBRARY_SOURCE_FILES += $(TARGET_OUT_VENDOR_SHARED_LIBRARIES)/libnl.so
 
 # AERA
 AERA_MAINTAINER := abyssobject
