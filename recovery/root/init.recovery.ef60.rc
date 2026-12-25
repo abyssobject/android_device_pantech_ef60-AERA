@@ -14,6 +14,10 @@ on boot
     write /sys/module/ef60_bootguard/parameters/armed 0
     write /sys/devices/platform/soc/f9965000.i2c/i2c-3/3-0032/boot_rainbow 0
 
+# The GPU microcode is not part of this image: the recovery copies it from the installed ROM.
+on early-init
+    write /sys/module/firmware_class/parameters/path /vendor/firmware
+
 # KeyMint and Gatekeeper of the ROM: keystore2 needs them to decrypt /data
 on late-init
     start ef60-keymint

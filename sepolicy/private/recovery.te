@@ -63,6 +63,9 @@ recovery_only(`
   # All ciphers are built in, the kernel only tries to load a module with a faster one
   dontaudit recovery kernel:system module_request;
 
+  # GPU: the microcode copied from the installed ROM into the ramdisk
+  allow kernel { rootfs vendor_file }:system firmware_load;
+
   # The boot LED switch: init.recovery.ef60.rc is read by init itself
   allow init ef60_sysfs_boot_led:file w_file_perms;
 ')
