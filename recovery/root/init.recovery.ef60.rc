@@ -23,8 +23,13 @@ on early-init
 # AERA sets sys.aera.wlan.up when Wi-Fi is switched on: the device brings the interface up.
 # AERA talks to wpa_supplicant through the control socket in /tmp/recovery/sockets.
 on property:sys.aera.wlan.up=1
-    mkdir /tmp/recovery
-    mkdir /tmp/recovery/sockets
+    # wpa_supplicant and wpa_cli switch to the user wifi: they need their socket and
+    # configuration directories (the configuration is rewritten when a network is saved)
+    mkdir /tmp/recovery 0755 root root
+    mkdir /tmp/recovery/sockets 0770 wifi wifi
+    mkdir /vendor/etc/wifi 0770 wifi wifi
+    chown wifi wifi /vendor/etc/wifi/wpa_supplicant.conf
+    chmod 0660 /vendor/etc/wifi/wpa_supplicant.conf
     exec u:r:recovery:s0 root root -- /system/bin/sh /system/bin/ef60-wlan-up.sh
     start wpa_supplicant
     setprop sys.aera.wlan.up 0

@@ -4,6 +4,11 @@
 # modem partition of the phone and from the installed ROM.
 log() { echo "ef60-wlan: $*" >>/tmp/recovery.log; }
 
+# wpa_cli (user wifi) binds its reply socket here; the init of a ROM makes it too
+mkdir -p /data/vendor/wifi/wpa/sockets
+chown wifi:wifi /data/vendor/wifi /data/vendor/wifi/wpa /data/vendor/wifi/wpa/sockets
+chmod 0770 /data/vendor/wifi/wpa/sockets
+
 [ -e /sys/class/net/wlan0 ] && exit 0
 
 FW=/vendor/firmware
