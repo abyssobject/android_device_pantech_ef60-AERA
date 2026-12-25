@@ -129,6 +129,14 @@ TW_INCLUDE_CRYPTO_FBE := true
 # unmount drops the keys from the file system.
 TW_PREPARE_DATA_MEDIA_EARLY := true
 TW_USE_FSCRYPT_POLICY := 1
+
+# system/vold (vold_defaults) reads this from the makeVarsPlugin Soong namespace,
+# which nothing in the AERA tree exports.  Without it libvold is built for v2
+# policies while libtar (Android.mk) is built for v1: tar allocates a v1 struct
+# and libvold memsets a v2 one, which corrupts the heap during a backup.
+SOONG_CONFIG_NAMESPACES += makeVarsPlugin
+SOONG_CONFIG_makeVarsPlugin += TW_USE_FSCRYPT_POLICY
+SOONG_CONFIG_makeVarsPlugin_TW_USE_FSCRYPT_POLICY := $(TW_USE_FSCRYPT_POLICY)
 TARGET_RECOVERY_DEVICE_MODULES += \
     ef60.keymint.recovery \
     ef60.gatekeeper.recovery
