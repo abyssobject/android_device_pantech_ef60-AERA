@@ -1,4 +1,4 @@
-# OrangeFox (foxstart.sh) looks for the partitions in /dev/block/bootdevice/by-name, the link a
+# the startup script looks for the partitions in /dev/block/bootdevice/by-name, the link a
 # Qualcomm init makes from androidboot.bootdevice. The mainline kernel command line names the boot
 # device in androidboot.boot_devices (soc/f9824900.mmc) only.
 on init
