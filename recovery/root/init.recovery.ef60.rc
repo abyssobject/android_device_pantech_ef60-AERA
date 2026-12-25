@@ -9,6 +9,9 @@ on boot
     # The kernel of the ROM panics when a task waits for the disk for 15 s. A recovery writes whole
     # partitions and others may wait that long: use the default of Linux.
     write /proc/sys/kernel/hung_task_timeout_secs 120
+    # Recovery is up: no time limit for it. Without this the kernel panics 900 s after boot and
+    # every "adb reboot" ends in recovery again (kernel drivers/misc/ef60_bootguard.c).
+    write /sys/module/ef60_bootguard/parameters/armed 0
     write /sys/devices/platform/soc/f9965000.i2c/i2c-3/3-0032/boot_rainbow 0
 
 # KeyMint and Gatekeeper of the ROM: keystore2 needs them to decrypt /data
