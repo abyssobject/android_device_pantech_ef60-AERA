@@ -121,6 +121,9 @@ TW_RECOVERY_ADDITIONAL_RELINK_LIBRARY_FILES += \
 # File based encryption (Adiantum, policy v1) with keystore2
 TW_INCLUDE_CRYPTO := true
 TW_INCLUDE_CRYPTO_FBE := true
+# Set up data/media before the DE keys are installed: setting it up unmounts /data, and an
+# unmount drops the keys from the file system.
+TW_PREPARE_DATA_MEDIA_EARLY := true
 TW_USE_FSCRYPT_POLICY := 1
 TARGET_RECOVERY_DEVICE_MODULES += \
     ef60.keymint.recovery \
