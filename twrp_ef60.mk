@@ -10,10 +10,6 @@ $(call inherit-product, vendor/twrp/config/common.mk)
 # requirements of new devices.
 $(call inherit-product, $(SRC_TARGET_DIR)/product/product_launched_with_k.mk)
 
-# Fastbootd under the USB ID of this phone's boot loader fastboot (18d1:d00d): a PC that can
-# flash through the boot loader then has the driver for fastbootd as well.
-PRODUCT_VENDOR_PROPERTIES += ro.recovery.usb.fastboot.pid=D00D
-
 # Certificate (public) of the key the ef60 ROM releases are signed with ("Zip signature verification")
 PRODUCT_EXTRA_RECOVERY_KEYS += \
     device/pantech/ef60/security/ef60-releasekey
