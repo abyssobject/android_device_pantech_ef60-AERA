@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Sat, 26 Dec 2026 01:57:55 +0900
+Subject: [PATCH 49/49] openrecoveryscript: run pending commands without the
+ legacy action page
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ openrecoveryscript.cpp | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+ mode change 100755 => 100644 openrecoveryscript.cpp
+
+diff --git a/openrecoveryscript.cpp b/openrecoveryscript.cpp
+old mode 100755
+new mode 100644
+index d2988f4..01dea58
+--- a/openrecoveryscript.cpp
++++ b/openrecoveryscript.cpp
+@@ -690,9 +690,10 @@ void OpenRecoveryScript::Run_OpenRecoveryScript(void) {
+ 	DataManager::SetValue("tw_action_text2", "");
+ 	DataManager::SetValue("tw_has_cancel", 0);
+ 	DataManager::SetValue("tw_show_reboot", 0);
+-	if (gui_startPage("action_page", 0, 1) != 0) {
+-		LOGERR("Failed to load OpenRecoveryScript GUI page.\n");
+-	}
++	// TWRP's action page only ran this. AERA has no such page (gui_startPage()
++	// runs the whole interface), so the pending commands, e.g. an update handed
++	// over by Android, were never carried out.
++	Run_OpenRecoveryScript_Action();
+ }
+ 
+ // this is called by the "openrecoveryscript" GUI action called via action page from Run_OpenRecoveryScript

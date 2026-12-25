@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: ef60-port <ef60-port@localhost>
 Date: Fri, 25 Dec 2026 15:11:47 +0900
-Subject: [PATCH 07/47] Set the clock from an offset file in seconds
+Subject: [PATCH 07/49] Set the clock from an offset file in seconds
  (TW_RTC_OFFSET_FILE)
 
 For devices whose RTC is a read-only counter and whose ROM saves the

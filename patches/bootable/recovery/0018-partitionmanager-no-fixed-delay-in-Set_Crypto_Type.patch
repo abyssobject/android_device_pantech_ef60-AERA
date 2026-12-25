@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: abyssobject <42962665+abyssobject@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 06:30:35 +0900
-Subject: [PATCH 18/47] partitionmanager: no fixed delay in Set_Crypto_Type
+Subject: [PATCH 18/49] partitionmanager: no fixed delay in Set_Crypto_Type
 
 It ran twice in a start (Set_FBE_Status() and Decrypt_Data(), then
 Decrypt_Device()), seconds in which the splash was shown. No init trigger of

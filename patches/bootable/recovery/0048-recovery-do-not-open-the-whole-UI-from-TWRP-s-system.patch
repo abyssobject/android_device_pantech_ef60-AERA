@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Sat, 26 Dec 2026 01:57:55 +0900
+Subject: [PATCH 48/49] recovery: do not open the whole UI from TWRP's
+ system_readonly step
+
+gui_startPage() of AERA runs the whole interface for any page name. Without
+dynamic partitions this step ran it in the middle of the startup, so Reboot
+from that interface was lost and the screen stayed on "Rebooting to", and
+what follows in the startup did not run until the interface was left.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ twrp.cpp | 23 +++++++++--------------
+ 1 file changed, 9 insertions(+), 14 deletions(-)
+
+diff --git a/twrp.cpp b/twrp.cpp
+index 73107af..c6a4d00 100644
+--- a/twrp.cpp
++++ b/twrp.cpp
+@@ -384,20 +384,15 @@ static void process_recovery_mode(twrpAdbBuFifo* adb_bu_fifo,
+ #endif
+ #endif
+ 		} else {
+-			if ((DataManager::GetIntValue("tw_mount_system_ro") == 0 && sys->Check_Lifetime_Writes() == 0) || DataManager::GetIntValue("tw_mount_system_ro") == 2) {
+-				if (DataManager::GetIntValue("tw_never_show_system_ro_page") == 0) {
+-					DataManager::SetValue("tw_back", "main");
+-					if (gui_startPage("system_readonly", 1, 1) != 0) {
+-						LOGERR("Failed to start system_readonly GUI page.\n");
+-					}
+-				} else if (DataManager::GetIntValue("tw_mount_system_ro") == 0) {
+-					sys->Change_Mount_Read_Only(false);
+-					if (ven)
+-						ven->Change_Mount_Read_Only(false);
+-				}
+-			} else if (DataManager::GetIntValue("tw_mount_system_ro") == 1) {
+-				// Do nothing, user selected to leave system read only
+-			} else {
++			const int system_ro = DataManager::GetIntValue("tw_mount_system_ro");
++			// TWRP asked here about a system that was never written to. AERA has no
++			// such page: gui_startPage() runs the whole interface for any name, so a
++			// reboot chosen in it was swallowed by the rest of this startup. Leave
++			// such a system read only; Mounts is where the user changes that.
++			const bool undecided =
++				DataManager::GetIntValue("tw_never_show_system_ro_page") == 0 &&
++				(system_ro == 2 || (system_ro == 0 && sys->Check_Lifetime_Writes() == 0));
++			if (!undecided && system_ro == 0) {
+ 				sys->Change_Mount_Read_Only(false);
+ 				if (ven)
+ 					ven->Change_Mount_Read_Only(false);

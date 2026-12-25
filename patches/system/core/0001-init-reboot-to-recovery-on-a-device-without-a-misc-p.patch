@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ef60-port <ef60-port@localhost>
+Date: Sat, 26 Dec 2026 00:58:50 +0900
+Subject: [PATCH] init: reboot to recovery on a device without a misc partition
+
+init gave up on "reboot,recovery" when it could not write the bootloader
+message, so Reboot > Recovery and adb reboot recovery did nothing. The restart
+reason is enough for this boot loader.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ init/reboot.cpp | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/init/reboot.cpp b/init/reboot.cpp
+index e07b93a..abc5831 100644
+--- a/init/reboot.cpp
++++ b/init/reboot.cpp
+@@ -930,8 +930,11 @@ void HandlePowerctlMessage(const std::string& command) {
+                 if (!CommandIsPresent(&boot)) {
+                     strlcpy(boot.command, "boot-recovery", sizeof(boot.command));
+                     if (std::string err; !write_bootloader_message(boot, &err)) {
+-                        LOG(ERROR) << "Failed to set bootloader message: " << err;
+-                        return;
++                        // ef60 has no misc partition. Its boot loader takes the recovery
++                        // request from the restart reason the kernel writes, so go on
++                        // with the reboot instead of dropping it.
++                        LOG(WARNING) << "Failed to set bootloader message: " << err
++                                     << "; rebooting to recovery by restart reason only";
+                     }
+                 }
+             } else if (std::find(cmd_params.begin(), cmd_params.end(), "quiescent")
