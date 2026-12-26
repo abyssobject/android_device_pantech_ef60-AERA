@@ -1,0 +1,22 @@
+diff --git a/source/protocol.hpp b/source/protocol.hpp
+index d5023cd..060e483 100644
+--- a/source/protocol.hpp
++++ b/source/protocol.hpp
+@@ -11,8 +11,15 @@ constexpr uint32_t kMagic = 0x41525032;
+ // Keep responsive layout at a normal 360 CSS-pixel handset width, but render
+ // it at a sharp 3x phone density. Server-side mobile selection comes from the
+ // Android Mobile user agent; this backing resolution only controls sharpness.
+-constexpr int kWidth = 1080, kHeight = 2100;
+-constexpr int kViewWidth = 360, kViewHeight = 700;
++// 2100 lines fill a 20:9 panel below the Browser toolbar. A device with a shorter
++// screen sets the height that stays visible there, so that the page is not cut off
++// and touches map to what is shown. Recovery and the browser worker must agree.
++#ifndef AERA_BROWSER_FRAME_HEIGHT
++#define AERA_BROWSER_FRAME_HEIGHT 2100
++#endif
++constexpr int kWidth = 1080, kHeight = AERA_BROWSER_FRAME_HEIGHT;
++constexpr int kViewWidth = 360, kViewHeight = kHeight / 3;
++static_assert(kViewHeight * 3 == kHeight, "The frame is rendered at 3x scale");
+ constexpr double kDeviceScale = 3.0;
+ constexpr uint32_t kFrameBytes = kWidth * kHeight * 4;
+ constexpr uint32_t kFrameSlots = 2;

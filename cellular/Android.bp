@@ -1,0 +1,52 @@
+// Mobile data of the recovery: the provider AERA talks to and the EFS file server of the modem.
+//
+// rmtfs/ is github.com/linux-msm/rmtfs at b30a3eb38f9af283f18dbd3c7755653efc52c094 and qrtr/ is
+// github.com/linux-msm/qrtr at 29e36ae164389580a0f8ea7a7fdb728140ae978d, both unchanged (BSD-3,
+// see their LICENSE files), the same revisions the ROM builds. Qmux.* is the QMI transport of the
+// ROM's radio HAL (device/pantech/msm8974-common/radio) with join() added.
+cc_library_static {
+    name: "libqrtr_ef60",
+    srcs: [
+        "qrtr/lib/logging.c",
+        "qrtr/lib/qmi.c",
+        "qrtr/lib/qrtr.c",
+    ],
+    cflags: ["-Wno-error"],
+    export_include_dirs: [
+        "qrtr/include",
+        "qrtr/lib",
+    ],
+}
+
+cc_binary {
+    name: "ef60-rmtfs",
+    srcs: [
+        "rmtfs/qmi_rmtfs.c",
+        "rmtfs/rmtfs.c",
+        "rmtfs/rproc.c",
+        "rmtfs/sharedmem.c",
+        "rmtfs/storage.c",
+        "rmtfs/util.c",
+    ],
+    cflags: ["-Wno-error"],
+    static_libs: ["libqrtr_ef60"],
+}
+
+cc_binary {
+    name: "aera-cellular-provider",
+    cpp_std: "gnu++20",
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+    srcs: [
+        "Qmux.cpp",
+        "provider.cpp",
+    ],
+    shared_libs: [
+        "libbase",
+        "libcrypto",
+        "libjsoncpp",
+        "liblog",
+    ],
+}

@@ -1,0 +1,22 @@
+#!/bin/sh
+# Static ARMv7 (hard float, musl) compiler from the AERA source tree; the
+# 32-bit counterpart of the plugins' own cc-aarch64 wrappers.
+set -eu
+TREE=${AERA_TREE:?Set AERA_TREE to the AERA Android source checkout}
+CLANGDIR=$TREE/prebuilts/clang/host/linux-x86/clang-r530567
+TRIPLE=arm-unknown-linux-musleabihf
+SYSROOT=$TREE/prebuilts/build-tools/sysroots/$TRIPLE
+HEADERS=$CLANGDIR/lib/clang/19/include
+BUILTINS=$CLANGDIR/lib/clang/19/lib/$TRIPLE/libclang_rt.builtins.a
+link=yes
+for arg do
+  case "$arg" in -c|-S|-E|-M|-MM|--version|-v|-dumpmachine|-dumpversion) link=no;; esac
+done
+set -- --target=$TRIPLE -march=armv7-a -mfpu=neon --sysroot="$SYSROOT" \
+  -nostdinc -isystem "$HEADERS" -isystem "$SYSROOT/include" "$@"
+if [ "$link" = no ]; then
+  exec "$CLANGDIR/bin/clang" "$@"
+fi
+exec "$CLANGDIR/bin/clang" -static -nostdlib -fuse-ld=lld \
+  "$SYSROOT/lib/crt1.o" "$SYSROOT/lib/crti.o" "$@" \
+  -L"$SYSROOT/lib" -lc -lm -lpthread "$BUILTINS" "$SYSROOT/lib/crtn.o"

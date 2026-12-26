@@ -39,6 +39,8 @@ recovery_only(`
   allow recovery self:{ unix_stream_socket unix_dgram_socket netlink_kobject_uevent_socket netlink_route_socket netlink_selinux_socket tcp_socket udp_socket rawip_socket } *;
   allowxperm recovery self:{ unix_stream_socket unix_dgram_socket tcp_socket udp_socket } ioctl { 0x0000-0xffff };
   allow recovery kernel:system { syslog_read syslog_mod syslog_console ipc_info };
+  # Mobile data: rmtfs (the file server of the modem) talks QRTR
+  allow recovery self:qipcrtr_socket *;
 
   # Properties: ro.twrp.*, ro.crypto.*, sys.usb.*, ctl.*
   allow recovery property_type:property_service set;

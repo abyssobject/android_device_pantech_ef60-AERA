@@ -1,0 +1,104 @@
+--- a/src/egl/main/egldevice.c	2026-12-27 00:33:25.670324569 +0900
++++ b/src/egl/main/egldevice.c	2026-12-27 00:33:25.694875032 +0900
+@@ -26,6 +26,11 @@
+  **************************************************************************/
+ 
+ #ifdef HAVE_LIBDRM
++#include <fcntl.h>
++#include <stdio.h>
++#include <sys/stat.h>
++#include <sys/sysmacros.h>
++#include <unistd.h>
+ #include <xf86drm.h>
+ #endif
+ #include "util/compiler.h"
+@@ -117,6 +122,52 @@
+ 
+ #ifdef HAVE_LIBDRM
+ extern const _EGLDriver _eglDriver;
++/* libdrm describes a device from sysfs. A sandbox may hand us a render node
++ * without mounting /sys, where drmGetDevices2() then finds nothing. Describe
++ * that node from the driver itself, as a platform device named after the node.
++ * The layout is the single allocation that drmFreeDevice() releases.
++ */
++static drmDevicePtr
++_eglRenderNodeDevice(int fd)
++{
++   struct {
++      drmDevice device;
++      char *nodes[DRM_NODE_MAX];
++      drmPlatformBusInfo bus;
++      drmPlatformDeviceInfo info;
++      char path[64];
++      char none[1];
++   } *block;
++   struct stat st;
++
++   if (fstat(fd, &st) || !S_ISCHR(st.st_mode) || minor(st.st_rdev) < 128 ||
++       !access("/sys/dev/char", F_OK))
++      return NULL;
++
++   drmVersionPtr version = drmGetVersion(fd);
++   if (!version)
++      return NULL;
++   drmFreeVersion(version);
++
++   block = calloc(1, sizeof(*block));
++   if (!block)
++      return NULL;
++
++   snprintf(block->path, sizeof(block->path), "%s/renderD%u", DRM_DIR_NAME,
++            minor(st.st_rdev));
++   for (int i = 0; i < DRM_NODE_MAX; i++)
++      block->nodes[i] = block->none;
++   block->nodes[DRM_NODE_RENDER] = block->path;
++   snprintf(block->bus.fullname, sizeof(block->bus.fullname), "%s", block->path);
++   block->device.nodes = block->nodes;
++   block->device.available_nodes = 1 << DRM_NODE_RENDER;
++   block->device.bustype = DRM_BUS_PLATFORM;
++   block->device.businfo.platform = &block->bus;
++   block->device.deviceinfo.platform = &block->info;
++
++   return &block->device;
++}
++
+ /*
+  * Negative value on error, zero if newly added, one if already in list.
+  */
+@@ -205,8 +256,11 @@
+    drmDevicePtr device;
+ 
+    if (drmGetDevice2(fd, 0, &device) != 0) {
+-      dev = NULL;
+-      goto out;
++      device = _eglRenderNodeDevice(fd);
++      if (!device) {
++         dev = NULL;
++         goto out;
++      }
+    }
+ 
+    while (dev->Next) {
+@@ -462,6 +516,22 @@
+    int num_devs, ret;
+ 
+    num_devs = drmGetDevices2(0, devices, ARRAY_SIZE(devices));
++   if (num_devs <= 0) {
++      num_devs = 0;
++      for (int minor_number = 128; minor_number < 192; minor_number++) {
++         char path[64];
++         snprintf(path, sizeof(path), "%s/renderD%d", DRM_DIR_NAME, minor_number);
++         int fd = open(path, O_RDWR | O_CLOEXEC);
++         if (fd < 0)
++            continue;
++         devices[num_devs] = _eglRenderNodeDevice(fd);
++         close(fd);
++         if (devices[num_devs])
++            num_devs++;
++         if (num_devs == ARRAY_SIZE(devices))
++            break;
++      }
++   }
+    for (int i = 0; i < num_devs; i++) {
+       if (!(devices[i]->available_nodes & (1 << DRM_NODE_RENDER))) {
+          drmFreeDevice(&devices[i]);

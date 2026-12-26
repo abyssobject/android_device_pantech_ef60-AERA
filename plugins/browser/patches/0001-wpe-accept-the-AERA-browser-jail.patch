@@ -1,0 +1,143 @@
+diff --git a/Source/WTF/wtf/PlatformWPE.cmake b/Source/WTF/wtf/PlatformWPE.cmake
+index 3d431a6..c5c88ef 100644
+--- a/Source/WTF/wtf/PlatformWPE.cmake
++++ b/Source/WTF/wtf/PlatformWPE.cmake
+@@ -54,6 +54,7 @@ list(APPEND WTF_PUBLIC_HEADERS
+     glib/GUniquePtr.h
+     glib/GWeakPtr.h
+     glib/RunLoopSourcePriority.h
++    glib/AERASandbox.h
+     glib/Sandbox.h
+     glib/SocketConnection.h
+     glib/SysprofAnnotator.h
+diff --git a/Source/WTF/wtf/glib/AERASandbox.h b/Source/WTF/wtf/glib/AERASandbox.h
+new file mode 100644
+index 0000000..ea63cf0
+--- /dev/null
++++ b/Source/WTF/wtf/glib/AERASandbox.h
+@@ -0,0 +1,41 @@
++// SPDX-License-Identifier: Apache-2.0
++#pragma once
++#include <cerrno>
++#include <cstdlib>
++#include <initializer_list>
++#include <linux/capability.h>
++#include <sys/prctl.h>
++#include <sys/stat.h>
++#include <sys/statfs.h>
++#include <sys/statvfs.h>
++#include <sys/syscall.h>
++#include <unistd.h>
++namespace aera_sandbox {
++inline bool Validate() {
++  gid_t groups[1] = {};
++  const int group_count = getgroups(1, groups);
++  if (getuid() != 99090 || geteuid() != 99090 || getgid() != 99090 || getegid() != 99090 ||
++      group_count < 0 || group_count > 1 ||
++      (group_count == 1 && groups[0] != 3003) ||
++      prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) != 1 ||
++      prctl(PR_GET_SECCOMP, 0, 0, 0, 0) != 2 || getenv("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS")) return false;
++  struct __user_cap_header_struct h = {_LINUX_CAPABILITY_VERSION_3, 0};
++  struct __user_cap_data_struct c[2] = {};
++  if (syscall(SYS_capget, &h, c) || c[0].effective || c[1].effective || c[0].permitted ||
++      c[1].permitted || c[0].inheritable || c[1].inheritable) return false;
++  for (int i = 0; i <= 40; ++i) {
++    errno = 0;
++    const int state = prctl(PR_CAPBSET_READ, i, 0, 0, 0);
++    if (state == 0) continue;
++    if (state < 0 && errno == EINVAL) break;
++    return false;
++  }
++  struct stat root = {}; struct statfs fs = {}; struct statvfs flags = {};
++  if (stat("/", &root) || root.st_uid || (root.st_mode & 0777) != 0755 || statfs("/", &fs) ||
++      (fs.f_type != 0x01021994 && fs.f_type != 0x858458f6) || statvfs("/", &flags) || !(flags.f_flag & ST_RDONLY)) return false;
++  for (const char *path : {"/data", "/dev/block", "/sys", "/proc/1"}) {
++    struct stat info = {}; if (lstat(path, &info) != -1 || errno != ENOENT) return false;
++  }
++  return prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) == 0;
++}
++}
+diff --git a/Source/WTF/wtf/glib/Sandbox.cpp b/Source/WTF/wtf/glib/Sandbox.cpp
+index 6ad1020..8d14817 100644
+--- a/Source/WTF/wtf/glib/Sandbox.cpp
++++ b/Source/WTF/wtf/glib/Sandbox.cpp
+@@ -26,6 +26,8 @@
+ #include "config.h"
+ #include <wtf/glib/Sandbox.h>
+ 
++#include "AERASandbox.h"
++
+ #include <gio/gio.h>
+ #include <wtf/FileSystem.h>
+ #include <wtf/NeverDestroyed.h>
+@@ -82,6 +84,14 @@ bool isInsideSnap()
+ 
+ bool shouldUseBubblewrap()
+ {
++#if PLATFORM(WPE)
++    // AERA's browser jail is the sandbox; accept it only after checking it.
++    if (getuid() == 99090) {
++        if (!aera_sandbox::Validate())
++            abort();
++        return false;
++    }
++#endif
+ #if ENABLE(BUBBLEWRAP_SANDBOX)
+     return !isInsideFlatpak() && !isInsideSnap() && !isInsideUnsupportedContainer();
+ #else
+diff --git a/Source/WebKit/NetworkProcess/soup/NetworkProcessMainSoup.cpp b/Source/WebKit/NetworkProcess/soup/NetworkProcessMainSoup.cpp
+index dc26ae7..5cc15cb 100644
+--- a/Source/WebKit/NetworkProcess/soup/NetworkProcessMainSoup.cpp
++++ b/Source/WebKit/NetworkProcess/soup/NetworkProcessMainSoup.cpp
+@@ -28,6 +28,7 @@
+ #include "NetworkProcessMain.h"
+ 
+ #include "AuxiliaryProcessMain.h"
++#include <wtf/glib/AERASandbox.h>
+ #include "NetworkProcess.h"
+ #include "NetworkSession.h"
+ #include <WebCore/NetworkStorageSession.h>
+@@ -63,6 +64,8 @@ public:
+ 
+ int NetworkProcessMain(int argc, char** argv)
+ {
++    if (getuid() == 99090 && !aera_sandbox::Validate())
++        return 78;
+     return AuxiliaryProcessMain<NetworkProcessMainSoup>(argc, argv);
+ }
+ 
+diff --git a/Source/WebKit/WPEPlatform/wpe/headless/WPEViewHeadless.cpp b/Source/WebKit/WPEPlatform/wpe/headless/WPEViewHeadless.cpp
+index d95ac2a..3518a6e 100644
+--- a/Source/WebKit/WPEPlatform/wpe/headless/WPEViewHeadless.cpp
++++ b/Source/WebKit/WPEPlatform/wpe/headless/WPEViewHeadless.cpp
+@@ -119,7 +119,8 @@ static gboolean wpeViewHeadlessRenderBuffer(WPEView* view, WPEBuffer* buffer, co
+     auto now = g_get_monotonic_time();
+     if (!priv->lastFrameTime)
+         priv->lastFrameTime = now;
+-    auto next = priv->lastFrameTime + (G_USEC_PER_SEC / 60);
++    // AERA presents on a phone panel; do not discard compositor frames.
++    auto next = priv->lastFrameTime + (G_USEC_PER_SEC / 120);
+     priv->lastFrameTime = now;
+     if (next <= now)
+         g_source_set_ready_time(priv->frameSource.get(), 0);
+diff --git a/Source/WebKit/WebProcess/wpe/WebProcessMainWPE.cpp b/Source/WebKit/WebProcess/wpe/WebProcessMainWPE.cpp
+index e557700..9e6bb0a 100644
+--- a/Source/WebKit/WebProcess/wpe/WebProcessMainWPE.cpp
++++ b/Source/WebKit/WebProcess/wpe/WebProcessMainWPE.cpp
+@@ -28,6 +28,7 @@
+ #include "WebProcessMain.h"
+ 
+ #include "AuxiliaryProcessMain.h"
++#include <wtf/glib/AERASandbox.h>
+ #include "WebProcess.h"
+ #include <glib.h>
+ 
+@@ -97,6 +98,8 @@ public:
+ 
+ int WebProcessMain(int argc, char** argv)
+ {
++    if (getuid() == 99090 && !aera_sandbox::Validate())
++        return 78;
+     return AuxiliaryProcessMain<WebProcessMainWPE>(argc, argv);
+ }
+ 

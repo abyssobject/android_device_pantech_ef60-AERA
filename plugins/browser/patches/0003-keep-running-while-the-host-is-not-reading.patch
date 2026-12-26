@@ -1,0 +1,62 @@
+A full control socket means recovery paused reading (display off); keep the
+newest message of each kind instead of ending the worker.
+
+diff --git a/source/worker.cpp b/source/worker.cpp
+index be54a3d..8ad035b 100644
+--- a/source/worker.cpp
++++ b/source/worker.cpp
+@@ -84,6 +84,8 @@ struct Session {
+   struct DownloadRecord;
+   std::vector<std::unique_ptr<DownloadRecord>> downloads;
+   uint32_t next_download_id = 1;
++  std::vector<Message> outbox;
++  guint outbox_source = 0;
+ };
+ static bool Send(Session *s, const Message &m);
+ static WebKitCookieAcceptPolicy CookiePolicy(uint32_t value) {
+@@ -109,10 +111,42 @@ static void BrowsingDataCleared(GObject *object, GAsyncResult *result,
+   g_clear_error(&error);
+   Send(s, message);
+ }
++// Recovery stops reading while the display is off, so a full socket is
++// back-pressure, not a lost host.
++static bool HostBusy() { return errno == EAGAIN || errno == EWOULDBLOCK; }
++static bool TrySend(const Message &m) {
++  return send(4, &m, sizeof(m), MSG_DONTWAIT | MSG_NOSIGNAL) ==
++      static_cast<ssize_t>(sizeof(m));
++}
++static gboolean Drain(gint, GIOCondition, gpointer data) {
++  auto *s = static_cast<Session *>(data);
++  while (!s->outbox.empty()) {
++    if (!TrySend(s->outbox.front())) {
++      if (HostBusy()) return G_SOURCE_CONTINUE;
++      g_main_loop_quit(s->loop);
++      break;
++    }
++    s->outbox.erase(s->outbox.begin());
++  }
++  s->outbox_source = 0;
++  return G_SOURCE_REMOVE;
++}
+ static bool Send(Session *s, const Message &m) {
+-  if (send(4, &m, sizeof(m), MSG_DONTWAIT | MSG_NOSIGNAL) == sizeof(m)) return true;
+-  // Never stall WebKit or accumulate an unbounded queue behind recovery.
+-  g_main_loop_quit(s->loop); return false;
++  if (s->outbox.empty()) {
++    if (TrySend(m)) return true;
++    if (!HostBusy()) { g_main_loop_quit(s->loop); return false; }
++  }
++  // Never stall WebKit or accumulate an unbounded queue behind recovery: only
++  // the newest message of a kind (and download) is worth delivering.
++  for (auto it = s->outbox.begin(); it != s->outbox.end(); ++it) {
++    if (it->kind == m.kind && (m.kind == Kind::kFrame || it->sequence == m.sequence)) {
++      s->outbox.erase(it);
++      break;
++    }
++  }
++  s->outbox.push_back(m);
++  if (!s->outbox_source) s->outbox_source = g_unix_fd_add(4, G_IO_OUT, Drain, s);
++  return true;
+ }
+ struct AERAInputMethodContext { WPEInputMethodContext parent; Session *session = nullptr; };
+ struct AERAInputMethodContextClass { WPEInputMethodContextClass parent; };

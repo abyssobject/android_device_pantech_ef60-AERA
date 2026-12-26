@@ -1,0 +1,281 @@
+diff --git a/source/drivers/aera/aera_platform.c b/source/drivers/aera/aera_platform.c
+index 39c9532..34e85c5 100644
+--- a/source/drivers/aera/aera_platform.c
++++ b/source/drivers/aera/aera_platform.c
+@@ -19,6 +19,8 @@ static uint32_t aera_sequence;
+ static bool aera_outstanding;
+ static bool aera_running;
+ static bool aera_pressed;
++static bool aera_held;
++static bool aera_tapped;
+ static int32_t aera_x;
+ static int32_t aera_y;
+ 
+@@ -94,12 +96,14 @@ void aera_platform_poll(void)
+          case AERA_TOUCH_MOVE:
+             aera_x = message.x;
+             aera_y = message.y;
+-            aera_pressed = true;
++            if (message.kind == AERA_TOUCH_DOWN)
++               aera_tapped = true;
++            aera_held = true;
+             break;
+          case AERA_TOUCH_UP:
+             aera_x = message.x;
+             aera_y = message.y;
+-            aera_pressed = false;
++            aera_held = false;
+             break;
+          case AERA_ACK:
+             if (aera_outstanding && message.sequence == aera_sequence)
+@@ -114,6 +118,16 @@ void aera_platform_poll(void)
+    }
+ }
+ 
++/* Called once per input poll. A touch that went down and up between two polls
++ * (shorter than one software-rendered frame) is still reported as pressed for
++ * that poll, so the frontend sees the click. */
++void aera_platform_latch_pointer(void)
++{
++   aera_platform_poll();
++   aera_pressed = aera_held || aera_tapped;
++   aera_tapped = false;
++}
++
+ void aera_platform_shutdown(void)
+ {
+    if (aera_pixels)
+diff --git a/source/drivers/aera/aera_platform.h b/source/drivers/aera/aera_platform.h
+index 2450fc1..76b8ec8 100644
+--- a/source/drivers/aera/aera_platform.h
++++ b/source/drivers/aera/aera_platform.h
+@@ -28,6 +28,7 @@ struct aera_message {
+ 
+ bool aera_platform_init(void);
+ void aera_platform_poll(void);
++void aera_platform_latch_pointer(void);
+ void aera_platform_shutdown(void);
+ bool aera_platform_alive(void);
+ bool aera_platform_frame_ready(void);
+diff --git a/source/drivers/gfx/aera_gfx.c b/source/drivers/gfx/aera_gfx.c
+index a8f8321..5db5247 100644
+--- a/source/drivers/gfx/aera_gfx.c
++++ b/source/drivers/gfx/aera_gfx.c
+@@ -1,6 +1,8 @@
+ /* SPDX-License-Identifier: GPL-3.0-or-later */
++#include <errno.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <time.h>
+ 
+ #include <encodings/utf.h>
+ 
+@@ -40,6 +42,8 @@ typedef struct aera_font {
+ } aera_font_t;
+ 
+ typedef struct aera_video {
++   bool vsync;
++   struct timespec next_vblank;
+    uint8_t *menu;
+    unsigned menu_width, menu_height, menu_pitch;
+    bool rgb32, menu_rgb32, menu_enabled;
+@@ -70,6 +74,7 @@ static void *aera_gfx_init(const video_info_t *video,
+       return NULL;
+    }
+    aera->rgb32 = video->rgb32;
++   aera->vsync = video->vsync;
+    /* Explicitly decline video-coupled input. RetroArch passes its already
+     * selected driver in *input; leaving that pointer untouched makes
+     * video_driver_init_input() assume initialization is complete and skips
+@@ -116,21 +121,29 @@ static uint8_t aera_float_byte(float value)
+    return (uint8_t)(value * 255.0f + 0.5f);
+ }
+ 
+-static void aera_blend_pixel(uint32_t *destination, uint32_t source,
++static inline unsigned aera_div255(unsigned value)
++{
++   return (value + 1U + (value >> 8)) >> 8;
++}
++
++static inline void aera_blend_pixel(uint32_t *destination, uint32_t source,
+       uint8_t red_mod, uint8_t green_mod, uint8_t blue_mod, uint8_t alpha_mod)
+ {
+    const unsigned source_alpha = (source >> 24) & 255U;
+-   const unsigned alpha = source_alpha * alpha_mod / 255U;
++   const unsigned alpha = aera_div255(source_alpha * alpha_mod);
+    const unsigned inverse = 255U - alpha;
+-   const uint32_t current = *destination;
++   uint32_t current;
+    unsigned r, g, b;
+    if (!alpha) return;
+-   r = (((((source >> 16) & 255U) * red_mod / 255U) * alpha) +
+-        (((current >> 16) & 255U) * inverse)) / 255U;
+-   g = (((((source >> 8) & 255U) * green_mod / 255U) * alpha) +
+-        (((current >> 8) & 255U) * inverse)) / 255U;
+-   b = ((((source & 255U) * blue_mod / 255U) * alpha) +
+-        ((current & 255U) * inverse)) / 255U;
++   r = aera_div255(((source >> 16) & 255U) * red_mod);
++   g = aera_div255(((source >> 8) & 255U) * green_mod);
++   b = aera_div255((source & 255U) * blue_mod);
++   if (inverse) {
++      current = *destination;
++      r = aera_div255(r * alpha + ((current >> 16) & 255U) * inverse);
++      g = aera_div255(g * alpha + ((current >> 8) & 255U) * inverse);
++      b = aera_div255(b * alpha + (current & 255U) * inverse);
++   }
+    *destination = 0xff000000U | (r << 16) | (g << 8) | b;
+ }
+ 
+@@ -141,6 +154,7 @@ static void aera_scale(uint32_t *output, const void *frame,
+    const uint8_t *source = (const uint8_t *)frame;
+    unsigned out_width = AERA_FRAME_WIDTH, out_height = AERA_FRAME_HEIGHT;
+    unsigned left = 0, top = 0, x, y;
++   unsigned columns[AERA_FRAME_WIDTH];
+    if (!menu) {
+       uint64_t fit_width = (uint64_t)AERA_FRAME_HEIGHT * width / height;
+       if (fit_width <= AERA_FRAME_WIDTH) out_width = (unsigned)fit_width;
+@@ -151,15 +165,21 @@ static void aera_scale(uint32_t *output, const void *frame,
+          top = 90U;
+    }
+    memset(output, 0, AERA_FRAME_BYTES);
++   for (x = 0; x < out_width; ++x)
++      columns[x] = (unsigned)((uint64_t)x * width / out_width);
+    for (y = 0; y < out_height; ++y) {
+       const unsigned sy = (unsigned)((uint64_t)y * height / out_height);
+       const uint8_t *row = source + sy * pitch;
+       uint32_t *dest = output + (top + y) * AERA_FRAME_WIDTH + left;
+-      for (x = 0; x < out_width; ++x) {
+-         const unsigned sx = (unsigned)((uint64_t)x * width / out_width);
+-         dest[x] = rgb32 ? aera_pixel_32(row, sx) :
+-            (menu ? aera_pixel_4444(row, sx) : aera_pixel_565(row, sx));
+-      }
++      if (rgb32)
++         for (x = 0; x < out_width; ++x)
++            dest[x] = aera_pixel_32(row, columns[x]);
++      else if (menu)
++         for (x = 0; x < out_width; ++x)
++            dest[x] = aera_pixel_4444(row, columns[x]);
++      else
++         for (x = 0; x < out_width; ++x)
++            dest[x] = aera_pixel_565(row, columns[x]);
+    }
+ }
+ 
+@@ -351,6 +371,7 @@ static void aera_display_draw(gfx_display_ctx_draw_t *draw, void *data,
+    float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
+    uint8_t red = 255, green = 255, blue = 255, alpha = 255;
+    int left, top, right, bottom, x, y;
++   unsigned columns[AERA_FRAME_WIDTH];
+    unsigned i;
+    if (!aera || !aera->canvas || !draw || !draw->coords ||
+        !draw->texture || !draw->width || !draw->height ||
+@@ -390,20 +411,37 @@ static void aera_display_draw(gfx_display_ctx_draw_t *draw, void *data,
+    if (right > aera_clip_right(aera)) right = aera_clip_right(aera);
+    if (bottom > aera_clip_bottom(aera)) bottom = aera_clip_bottom(aera);
+    if (right <= left || bottom <= top) return;
++   /* Menu backgrounds and bars are opaque 1x1 quads: the blend result is the
++    * same for every pixel, so compute it once and fill the rows. */
++   if (texture->width == 1 && texture->height == 1 &&
++       aera_div255((texture->pixels[0] >> 24) * alpha) == 255U) {
++      uint32_t solid = 0;
++      aera_blend_pixel(&solid, texture->pixels[0], red, green, blue, alpha);
++      for (y = top; y < bottom; ++y) {
++         uint32_t *destination = aera->canvas + y * AERA_FRAME_WIDTH;
++         for (x = left; x < right; ++x)
++            destination[x] = solid;
++      }
++      aera->canvas_drawn = true;
++      return;
++   }
++   for (x = left; x < right; ++x) {
++      const float u = u0 + (u1 - u0) *
++         ((float)(x - left) / (float)(right - left));
++      columns[x - left] = (unsigned)(aera_clamp_float(
++         u, 0.0f, 0.999999f) * texture->width);
++   }
+    for (y = top; y < bottom; ++y) {
++      const uint32_t *source;
++      uint32_t *destination = aera->canvas + y * AERA_FRAME_WIDTH;
+       const float v = v0 + (v1 - v0) *
+          ((float)(y - top) / (float)(bottom - top));
+       const unsigned sy = (unsigned)(aera_clamp_float(
+          v, 0.0f, 0.999999f) * texture->height);
+-      for (x = left; x < right; ++x) {
+-         const float u = u0 + (u1 - u0) *
+-            ((float)(x - left) / (float)(right - left));
+-         const unsigned sx = (unsigned)(aera_clamp_float(
+-            u, 0.0f, 0.999999f) * texture->width);
+-         aera_blend_pixel(aera->canvas + y * AERA_FRAME_WIDTH + x,
+-                          texture->pixels[sy * texture->width + sx],
++      source = texture->pixels + sy * texture->width;
++      for (x = left; x < right; ++x)
++         aera_blend_pixel(destination + x, source[columns[x - left]],
+                           red, green, blue, alpha);
+-      }
+    }
+    aera->canvas_drawn = true;
+ }
+@@ -586,6 +624,28 @@ font_renderer_t aera_font = {
+    aera_font_glyph, NULL, NULL, aera_font_width, aera_font_metrics
+ };
+ 
++/* The frame socket has no vertical blank, so vsync is a 60 Hz clock here.
++ * Without it the menu and cores that play no audio run unthrottled. */
++static void aera_wait_vblank(aera_video_t *aera)
++{
++   const long period = 1000000000L / 60;
++   struct timespec now;
++   int64_t late;
++   clock_gettime(CLOCK_MONOTONIC, &now);
++   late = (int64_t)(now.tv_sec - aera->next_vblank.tv_sec) * 1000000000 +
++      (now.tv_nsec - aera->next_vblank.tv_nsec);
++   if (late > period)
++      aera->next_vblank = now;
++   while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME,
++            &aera->next_vblank, NULL) == EINTR)
++      ;
++   aera->next_vblank.tv_nsec += period;
++   if (aera->next_vblank.tv_nsec >= 1000000000L) {
++      aera->next_vblank.tv_nsec -= 1000000000L;
++      ++aera->next_vblank.tv_sec;
++   }
++}
++
+ static bool aera_gfx_frame(void *data, const void *frame,
+       unsigned width, unsigned height, uint64_t frame_count,
+       unsigned pitch, const char *msg, video_frame_info_t *video_info)
+@@ -596,6 +656,8 @@ static bool aera_gfx_frame(void *data, const void *frame,
+    bool menu = false;
+    uint32_t *output;
+    (void)frame_count; (void)msg;
++   if (aera->vsync)
++      aera_wait_vblank(aera);
+ #ifdef HAVE_MENU
+    {
+       const bool menu_alive =
+@@ -648,7 +710,11 @@ static bool aera_gfx_frame(void *data, const void *frame,
+ 
+ static void aera_gfx_nonblock(void *data, bool toggle,
+       bool adaptive, unsigned interval)
+-{ (void)data; (void)toggle; (void)adaptive; (void)interval; }
++{
++   (void)adaptive; (void)interval;
++   if (data)
++      ((aera_video_t *)data)->vsync = !toggle;
++}
+ static bool aera_gfx_alive(void *data)
+ { (void)data; return aera_platform_alive(); }
+ static bool aera_gfx_focus(void *data) { (void)data; return true; }
+diff --git a/source/drivers/input/aera_input.c b/source/drivers/input/aera_input.c
+index 5f45d95..4612b0a 100644
+--- a/source/drivers/input/aera_input.c
++++ b/source/drivers/input/aera_input.c
+@@ -36,7 +36,7 @@ input_device_driver_t aera_joypad = {
+ static void *aera_input_init(const char *joypad_driver)
+ { (void)joypad_driver; return aera_platform_init() ? (void *)-1 : NULL; }
+ static void aera_input_poll(void *data)
+-{ (void)data; aera_platform_poll(); }
++{ (void)data; aera_platform_latch_pointer(); }
+ static int16_t aera_input_state(void *data,
+       const input_device_driver_t *joypad,
+       const input_device_driver_t *sec_joypad,

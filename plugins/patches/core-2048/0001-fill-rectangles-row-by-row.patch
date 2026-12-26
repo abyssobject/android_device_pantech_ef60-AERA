@@ -1,0 +1,23 @@
+diff --git a/game_noncairo.c b/game_noncairo.c
+index dae54b8..16d6344 100644
+--- a/game_noncairo.c
++++ b/game_noncairo.c
+@@ -70,13 +70,12 @@ void DrawFBoxBmp(char  *buffer,int x,int y,int dx,int dy,unsigned color)
+    unsigned short *mbuffer=(unsigned short *)buffer;
+ #endif
+ 
+-   for(i = x; i < x + dx; i++)
++   /* Row by row: a column walk touches a new cache line on every write. */
++   for(j = y; j < y + dy; j++)
+    {
+-      for(j = y; j < y + dy; j++)
+-      {
+-         idx= i + j * VIRTUAL_WIDTH;
+-         mbuffer[idx] = color;	
+-      }
++      idx = j * VIRTUAL_WIDTH;
++      for(i = x; i < x + dx; i++)
++         mbuffer[idx + i] = color;
+    }
+ 
+ }

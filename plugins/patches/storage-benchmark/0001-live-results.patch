@@ -1,0 +1,18 @@
+Update the "Results so far" rows while the benchmark runs.
+
+Only the progress rows were sent with UPDATE, so every finished test stayed
+"Not measured" until the whole run was over.
+
+diff --git a/source/main.c b/source/main.c
+index 4621583..c73fe17 100644
+--- a/source/main.c
++++ b/source/main.c
+@@ -221,7 +221,7 @@ int main(void){
+       if(m.kind==ACTION&&initialized)handle(m.id);
+     }
+     if(active&&atomic_load(&job.done)){pthread_join(worker,NULL);active=0;page=RESULTS;if(resumed)render();}
+-    else if(active&&resumed&&page==RUNNING)running_metrics(UPDATE);
++    else if(active&&resumed&&page==RUNNING){running_metrics(UPDATE);result_rows(UPDATE);}
+   }
+   if(active){atomic_store(&job.cancel,1);pthread_join(worker,NULL);}
+   pthread_mutex_destroy(&job.mutex);return failed_send?78:0;

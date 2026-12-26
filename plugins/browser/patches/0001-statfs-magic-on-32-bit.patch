@@ -1,0 +1,15 @@
+diff --git a/source/platform_sandbox.hpp b/source/platform_sandbox.hpp
+index ab7be1f..adb40bc 100644
+--- a/source/platform_sandbox.hpp
++++ b/source/platform_sandbox.hpp
+@@ -38,7 +38,9 @@ inline bool Validate() {
+   }
+   struct stat root = {}; struct statfs fs = {}; struct statvfs flags = {};
+   if (stat("/", &root) || root.st_uid || (root.st_mode & 0777) != 0755 ||
+-      statfs("/", &fs) || (fs.f_type != 0x01021994 && fs.f_type != 0x858458f6) ||
++      /* f_type is a signed int on 32-bit; compare the magic numbers unsigned. */
++      statfs("/", &fs) || (static_cast<uint32_t>(fs.f_type) != 0x01021994 &&
++                           static_cast<uint32_t>(fs.f_type) != 0x858458f6) ||
+       statvfs("/", &flags) || !(flags.f_flag & ST_RDONLY)) return false;
+   for (const char *path : {"/data", "/dev/block", "/sys", "/proc/1"}) {
+     struct stat info = {};

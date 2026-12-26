@@ -1,0 +1,77 @@
+A full control socket means recovery paused reading (display off); drop
+the periodic update or frame instead of ending the player.
+
+diff --git a/source/streams_media.cpp b/source/streams_media.cpp
+index a97c5d9..c307853 100644
+--- a/source/streams_media.cpp
++++ b/source/streams_media.cpp
+@@ -34,6 +34,9 @@ struct Player {
+   int rotation = 0;
+   bool flip = false;
+   char title[512]{};
++  // An end or error report that could not be delivered yet.
++  Kind unsent = Kind::kStatus;
++  char unsent_text[512]{};
+ };
+ 
+ static void ReadOrientation(const GstTagList *tags, int &rotation,
+@@ -119,6 +122,10 @@ static bool Send(Message &message) {
+       static_cast<ssize_t>(sizeof(message));
+ }
+ 
++// Recovery stops reading while the display is off, so a full socket is
++// back-pressure, not a lost host.
++static bool HostBusy() { return errno == EAGAIN || errno == EWOULDBLOCK; }
++
+ static void Status(Player *player, Kind kind = Kind::kStatus,
+                    const char *text = nullptr) {
+   Message message; message.kind = kind; message.value = player->playing;
+@@ -135,7 +142,14 @@ static void Status(Player *player, Kind kind = Kind::kStatus,
+     fprintf(stderr, "AERA Media playback error: %s\n", message.text);
+     fflush(stderr);
+   }
+-  if (!Send(message)) g_main_loop_quit(player->loop);
++  if (Send(message)) return;
++  if (!HostBusy()) {
++    g_main_loop_quit(player->loop);
++  } else if (kind != Kind::kStatus) {
++    // The periodic status repeats by itself; this report does not.
++    player->unsent = kind;
++    snprintf(player->unsent_text, sizeof(player->unsent_text), "%s", message.text);
++  }
+ }
+ 
+ static gboolean PauseThumbnail(gpointer data) {
+@@ -221,8 +235,16 @@ static GstFlowReturn VideoSample(GstAppSink *sink, gpointer data) {
+       player->sequence.store(next, std::memory_order_relaxed);
+       player->pending.store(true, std::memory_order_release);
+       if (!Send(message)) {
++        const bool busy = HostBusy();
+         player->pending.store(false, std::memory_order_release);
+-        g_main_loop_quit(player->loop);
++        if (busy) {
++          // Drop the frame and reuse its sequence: the host expects no gap.
++          player->sequence.store(next - 1, std::memory_order_relaxed);
++          if (thumbnail)
++            player->thumbnail_sent.store(false, std::memory_order_release);
++        } else {
++          g_main_loop_quit(player->loop);
++        }
+       } else if (thumbnail) {
+         g_main_context_invoke(nullptr, PauseThumbnail, player);
+       }
+@@ -328,7 +350,13 @@ static gboolean Input(gint, GIOCondition condition, gpointer data) {
+   return G_SOURCE_CONTINUE;
+ }
+ 
+-static gboolean Tick(gpointer data) { Status(static_cast<Player *>(data)); return G_SOURCE_CONTINUE; }
++static gboolean Tick(gpointer data) {
++  auto *player = static_cast<Player *>(data);
++  const Kind kind = player->unsent;
++  player->unsent = Kind::kStatus;
++  Status(player, kind, kind == Kind::kStatus ? nullptr : player->unsent_text);
++  return G_SOURCE_CONTINUE;
++}
+ 
+ int main() {
+   if (fcntl(3, F_GETFD) < 0 || fcntl(4, F_GETFD) < 0) return 78;

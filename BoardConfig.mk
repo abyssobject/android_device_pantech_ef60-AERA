@@ -157,6 +157,9 @@ AERA_MAINTAINER := abyssobject
 # the panel is 1080x1920; the UI scales the stock 1080-wide units by 4/3 (1440x2560 canvas)
 AERA_UI_ADAPTIVE_RESOLUTION := true
 AERA_SCREEN_H := 1920
+# Browser page height that fits below its toolbar on this 16:9 panel: 2100 of the
+# 1392 wide viewport, in 1080 wide frame pixels. plugins/browser/build.sh reads it too.
+AERA_BROWSER_FRAME_HEIGHT := 1629
 AERA_STATUS_H := 72
 AERA_STATUS_INDENT_LEFT := 48
 AERA_STATUS_INDENT_RIGHT := 48
@@ -188,7 +191,17 @@ AERA_ENABLE_WLAN := 1
 AERA_SUPPORT_FINGERPRINT := 1
 AERA_FINGERPRINT_BACKEND := legacy
 
-# mkbootimg.mk packs the runtime itself: the decoder of its branch filter goes into the
+# Mobile data on the MSM8974 modem (cellular/): the provider and the EFS file server, which opens
+# the modem's partitions read only.
+AERA_ENABLE_MOBILE_DATA := 1
+TARGET_RECOVERY_DEVICE_MODULES += \
+    aera-cellular-provider \
+    ef60-rmtfs
+RECOVERY_BINARY_SOURCE_FILES += \
+    $(TARGET_OUT_EXECUTABLES)/aera-cellular-provider \
+    $(TARGET_OUT_EXECUTABLES)/ef60-rmtfs
+
+# mkbootimg.mk packs the runtime itself:the decoder of its branch filter goes into the
 # bootstrap (bootable/recovery/runtime_compression).
 TARGET_RECOVERY_DEVICE_MODULES += aera-unbcj
 BOARD_WPA_SUPPLICANT_DRIVER := NL80211

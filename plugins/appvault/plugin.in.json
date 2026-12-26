@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "appvault",
+  "name": "App Backup Vault",
+  "version": "1.1.1",
+  "description": "Back up and restore Android apps. ARM32 build of restic 0.19.1 from source.",
+  "type": "app-runtime",
+  "entry": "appvault",
+  "min_host_api": 1,
+  "permissions": []
+}

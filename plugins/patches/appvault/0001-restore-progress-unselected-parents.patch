@@ -1,0 +1,20 @@
+restorer: count restore progress only for directories that were counted
+
+The first pass adds only selected directories to the total (enterDir), but
+leaveDir is also called for the unselected parents of an included path, and
+counted each of them as finished. A restore with --include therefore ended at
+e.g. "36 / 25" files.
+
+--- a/internal/restorer/restorer.go
++++ b/internal/restorer/restorer.go
+@@ -476,7 +476,9 @@
+
+ 			err := res.restoreNodeMetadataTo(node, target, location)
+ 			if err == nil {
+-				res.opts.Progress.AddProgress(location, restoreui.ActionDirRestored, 0, 0)
++				if selected, _ := res.SelectFilter(location, true); selected {
++					res.opts.Progress.AddProgress(location, restoreui.ActionDirRestored, 0, 0)
++				}
+ 			}
+ 			return err
+ 		},
