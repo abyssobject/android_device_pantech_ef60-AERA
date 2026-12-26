@@ -161,6 +161,13 @@ AERA_STATUS_H := 72
 AERA_STATUS_INDENT_LEFT := 48
 AERA_STATUS_INDENT_RIGHT := 48
 AERA_CLOCK_POS := 1
+# The camera flash LED (qcom,flash-led) registers as white:torch.
+AERA_FL_PATH1 := /sys/class/leds/white:torch
+
+# The Logcat quick setting records what logd holds; without these two the
+# recovery has neither program and saves an empty logcat.txt.
+AERA_INCLUDE_LOGCAT := true
+TARGET_USES_LOGD := true
 # no health HAL in this recovery
 AERA_USE_LEGACY_BATTERY_SERVICES := 1
 AERA_DISABLE_MIUI_SPECIFIC_FEATURES := 1
