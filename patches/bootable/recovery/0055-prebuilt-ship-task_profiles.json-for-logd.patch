@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: abyssobject <42962665+abyssobject@users.noreply.github.com>
 Date: Sat, 26 Dec 2026 12:08:08 +0900
-Subject: [PATCH 55/55] prebuilt: ship task_profiles.json for logd
+Subject: [PATCH 55/58] prebuilt: ship task_profiles.json for logd
 
 Without it logd restarted in a loop and Logcat stayed empty.
 

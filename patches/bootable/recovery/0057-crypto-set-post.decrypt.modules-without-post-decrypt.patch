@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: abyssobject <42962665+abyssobject@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 13:28:03 +0900
+Subject: [PATCH 57/58] crypto: set post.decrypt.modules without post-decrypt
+ modules
+
+Nothing set it for FBE data then, so device hooks and the fingerprint helper never started.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ partitionmanager.cpp | 6 ++++++
+ 1 file changed, 6 insertions(+)
+ mode change 100755 => 100644 partitionmanager.cpp
+
+diff --git a/partitionmanager.cpp b/partitionmanager.cpp
+old mode 100755
+new mode 100644
+index 57eadc0..66e868f
+--- a/partitionmanager.cpp
++++ b/partitionmanager.cpp
+@@ -2726,6 +2726,12 @@ void TWPartitionManager::Post_Decrypt(const string& Block_Device) {
+ 		if (!dat->Bind_Mount(false))
+ 			LOGERR("Unable to bind mount /sdcard to %s\n", dat->Storage_Path.c_str());
+ 		}
++#ifndef TW_POST_DECRYPT_MODULES
++		// Device hooks (stock HAL mounts, fingerprint service) wait for this.
++		// Without post-decrypt modules nothing else sets it for encrypted data.
++		if (dat->Is_Mounted())
++			property_set("post.decrypt.modules", "true");
++#endif
+ 	} else
+ 		LOGERR("Unable to locate data partition.\n");
+ }

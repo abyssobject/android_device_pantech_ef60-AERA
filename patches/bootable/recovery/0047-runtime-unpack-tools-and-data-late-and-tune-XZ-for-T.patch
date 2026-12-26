@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: ef60-port <ef60-port@localhost>
 Date: Fri, 25 Dec 2026 22:24:09 +0900
-Subject: [PATCH 47/55] runtime: unpack tools and data late, and tune XZ for
+Subject: [PATCH 47/58] runtime: unpack tools and data late, and tune XZ for
  Thumb
 
 sbin, the time zone database and the PC connection web pages are not read

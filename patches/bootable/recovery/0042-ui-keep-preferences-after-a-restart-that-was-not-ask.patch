@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: ef60-port <ef60-port@localhost>
 Date: Fri, 25 Dec 2026 20:48:15 +0900
-Subject: [PATCH 42/55] ui: keep preferences after a restart that was not asked
+Subject: [PATCH 42/58] ui: keep preferences after a restart that was not asked
  from the menu
 
 The preferences are restored from preferences.conf first and the legacy

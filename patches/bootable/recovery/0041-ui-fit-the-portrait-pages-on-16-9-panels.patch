@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: ef60-port <ef60-port@localhost>
 Date: Fri, 25 Dec 2026 19:35:18 +0900
-Subject: [PATCH 41/55] ui: fit the portrait pages on 16:9 panels
+Subject: [PATCH 41/58] ui: fit the portrait pages on 16:9 panels
 
 A 1080x1920 panel shows the 1440 wide canvas 2560 units high. The portrait
 pages place things for a canvas of 3120 or more, so on such a panel the Menu

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: ef60-port <ef60-port@localhost>
 Date: Fri, 25 Dec 2026 16:12:52 +0900
-Subject: [PATCH 36/55] recovery: keep the corrected clock when replacing an
+Subject: [PATCH 36/58] recovery: keep the corrected clock when replacing an
  earlier process
 
 Reset_Clock() set the build date on every start, while the correction after it

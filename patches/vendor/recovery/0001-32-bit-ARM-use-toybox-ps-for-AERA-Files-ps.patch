@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: ef60-port <ef60-port@localhost>
 Date: Fri, 25 Dec 2026 19:12:10 +0900
-Subject: [PATCH] 32-bit ARM: use toybox ps for /AERA/Files/ps
+Subject: [PATCH 1/2] 32-bit ARM: use toybox ps for /AERA/Files/ps
 
 AERAExtras ships only an AArch64 ps, which cannot execute on 32-bit ARM.
 

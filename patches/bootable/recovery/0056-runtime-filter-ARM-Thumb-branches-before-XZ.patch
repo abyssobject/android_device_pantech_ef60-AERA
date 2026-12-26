@@ -1,0 +1,189 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: abyssobject <42962665+abyssobject@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 13:28:03 +0900
+Subject: [PATCH 56/58] runtime: filter ARM-Thumb branches before XZ
+
+The XZ runtime of a 32-bit ARM recovery gets about 210 KB smaller. The static BusyBox has no BCJ decoder, so the filter is applied to the tar and undone by aera-unbcj between xz and tar.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ runtime_compression/Android.bp             |  8 +++
+ runtime_compression/aera-runtime-unpack.sh | 11 +++-
+ runtime_compression/pack_ramdisk.py        | 31 +++++++++++-
+ runtime_compression/unbcj.c                | 59 ++++++++++++++++++++++
+ 4 files changed, 106 insertions(+), 3 deletions(-)
+ create mode 100644 runtime_compression/Android.bp
+ create mode 100644 runtime_compression/unbcj.c
+
+diff --git a/runtime_compression/Android.bp b/runtime_compression/Android.bp
+new file mode 100644
+index 0000000..b6bc05f
+--- /dev/null
++++ b/runtime_compression/Android.bp
+@@ -0,0 +1,8 @@
++// Decoder of the ARM-Thumb branch filter of the XZ runtime (32-bit ARM recoveries).
++cc_binary {
++    name: "aera-unbcj",
++    recovery: true,
++    srcs: ["unbcj.c"],
++    cflags: ["-Wall", "-Wextra", "-Werror", "-O2"],
++    stl: "none",
++}
+diff --git a/runtime_compression/aera-runtime-unpack.sh b/runtime_compression/aera-runtime-unpack.sh
+index b1f40e2..18f6c6d 100644
+--- a/runtime_compression/aera-runtime-unpack.sh
++++ b/runtime_compression/aera-runtime-unpack.sh
+@@ -40,7 +40,16 @@ if [ ! -f "$PAYLOAD" ]; then
+ fi
+ 
+ start=$($BB awk '{printf "%.0f", $1 * 1000}' /proc/uptime 2>/dev/null)
+-if ! $BB tar -xJpf "$PAYLOAD" -C /; then
++# 32-bit ARM: the tar went through the ARM-Thumb branch filter before XZ (pack_ramdisk.py).
++unpack() {
++    if [ -x /system/bin/aera-unbcj ]; then
++        (set -o pipefail
++         $BB xz -dc "$PAYLOAD" | /system/bin/aera-unbcj | $BB tar -xpf - -C /)
++    else
++        $BB tar -xJpf "$PAYLOAD" -C /
++    fi
++}
++if ! unpack; then
+     log "ERROR: runtime extraction failed; bootstrap ADB is retained"
+     exit 1
+ fi
+diff --git a/runtime_compression/pack_ramdisk.py b/runtime_compression/pack_ramdisk.py
+index 518d7df..a3bdc88 100644
+--- a/runtime_compression/pack_ramdisk.py
++++ b/runtime_compression/pack_ramdisk.py
+@@ -9,6 +9,7 @@ import argparse
+ import hashlib
+ import io
+ import pathlib
++import re
+ import shlex
+ import shutil
+ import stat
+@@ -20,6 +21,8 @@ from dataclasses import dataclass
+ 
+ 
+ PAYLOAD = "aera-runtime.tar.xz"
++# Decoder of the branch filter; the filter is applied when the ramdisk carries it.
++UNFILTER = "system/bin/aera-unbcj"
+ BOOTSTRAP = "aera-runtime-unpack.sh"
+ # Where the payload is when it is stored outside the ramdisk: offset, size, SHA-256
+ # and the name of the partition.
+@@ -40,7 +43,7 @@ PREFIXES = ("system/bin/", "system/lib/", "system/lib64/", "vendor/bin/", "vendo
+ BOOT_FILES = {"init", "sbin/busybox", BOOTSTRAP, PAYLOAD,
+               "system/bin/init", "system/bin/linker64", "system/bin/linker",
+               "system/bin/sh", "system/bin/adbd", "system/bin/logd",
+-              "system/bin/ueventd", "system/bin/servicemanager",
++              "system/bin/ueventd", "system/bin/servicemanager", UNFILTER,
+               "system/bin/hwservicemanager", "system/bin/vndservicemanager"}
+ 
+ 
+@@ -257,6 +260,27 @@ def prepare_bootstrap(entries):
+     return files
+ 
+ 
++def thumb_filter(data):
++    """The ARM-Thumb BCJ filter of XZ: relative BL/BLX targets become absolute, so calls of
++    the same function repeat. The hermetic Python and XZ of the build tree have no such
++    filter, and neither has the BusyBox that unpacks (unbcj.c undoes it)."""
++    out = bytearray(data)
++    free = 0
++    for match in re.finditer(rb"(?=.[\xf0-\xf7].[\xf8-\xff])", data, re.DOTALL):
++        i = match.start()
++        if i & 1 or i < free:
++            continue
++        source = (((data[i + 1] & 7) << 19) | (data[i] << 11) |
++                  ((data[i + 3] & 7) << 8) | data[i + 2]) << 1
++        target = ((source + i + 4) & 0xffffffff) >> 1
++        out[i + 1] = 0xf0 | ((target >> 19) & 7)
++        out[i] = (target >> 11) & 0xff
++        out[i + 3] = 0xf8 | ((target >> 8) & 7)
++        out[i + 2] = target & 0xff
++        free = i + 4
++    return bytes(out)
++
++
+ def transform(data, external=None):
+     """external: (payload file to write, partition name, partition size). The payload is
+     then not part of the ramdisk; the caller stores it at the end of the partition."""
+@@ -303,8 +327,11 @@ def transform(data, external=None):
+     native = files.get("system/bin/init")
+     thumb = native and len(native.data) > 20 and struct.unpack_from("<H", native.data, 18)[0] == 40
+     preset = "--lzma2=preset=9e,lc=2,lp=1,pb=1" if thumb else "-9"
++    runtime = tar_data.getvalue()
++    if thumb and UNFILTER in files:
++        runtime = thumb_filter(runtime)
+     payload = subprocess.run([str(xz), preset, "--threads=1", "--check=crc64", "-c"],
+-                             input=tar_data.getvalue(), stdout=subprocess.PIPE,
++                             input=runtime, stdout=subprocess.PIPE,
+                              check=True).stdout
+     chosen = {e.name for e in selected}
+     result = [e for e in entries if e.name not in chosen and e.name != "TRAILER!!!"]
+diff --git a/runtime_compression/unbcj.c b/runtime_compression/unbcj.c
+new file mode 100644
+index 0000000..58ab30d
+--- /dev/null
++++ b/runtime_compression/unbcj.c
+@@ -0,0 +1,59 @@
++// Copyright (C) 2026 AERA Recovery Project contributors
++// SPDX-License-Identifier: Apache-2.0
++//
++// Undoes the ARM-Thumb branch filter pack_ramdisk.py applied to the runtime tar before XZ
++// (the BCJ filter of XZ, which the static BusyBox has no decoder for): stdin to stdout.
++#include <errno.h>
++#include <stdint.h>
++#include <string.h>
++#include <unistd.h>
++
++static int write_all(const uint8_t* data, size_t size) {
++  while (size) {
++    const ssize_t count = write(STDOUT_FILENO, data, size);
++    if (count < 0 && errno == EINTR) continue;
++    if (count <= 0) return -1;
++    data += count;
++    size -= (size_t)count;
++  }
++  return 0;
++}
++
++// Converts the BL/BLX targets back from absolute to relative. Returns the bytes done;
++// the rest (less than 4) has to be seen again with the data that follows.
++static size_t decode(uint8_t* data, size_t size, uint32_t position) {
++  size_t i = 0;
++  for (; i + 4 <= size; i += 2) {
++    if ((data[i + 1] & 0xF8) != 0xF0 || (data[i + 3] & 0xF8) != 0xF8) continue;
++    const uint32_t source = (((uint32_t)(data[i + 1] & 7) << 19) | ((uint32_t)data[i] << 11) |
++                             ((uint32_t)(data[i + 3] & 7) << 8) | data[i + 2])
++                            << 1;
++    const uint32_t target = (source - (position + (uint32_t)i + 4)) >> 1;
++    data[i + 1] = 0xF0 | ((target >> 19) & 7);
++    data[i] = (uint8_t)(target >> 11);
++    data[i + 3] = 0xF8 | ((target >> 8) & 7);
++    data[i + 2] = (uint8_t)target;
++    i += 2;
++  }
++  return i;
++}
++
++int main(void) {
++  static uint8_t buffer[65536];
++  size_t held = 0;
++  uint32_t position = 0;
++  for (;;) {
++    const ssize_t count = read(STDIN_FILENO, buffer + held, sizeof(buffer) - held);
++    if (count < 0) {
++      if (errno == EINTR) continue;
++      return 1;
++    }
++    if (count == 0) return write_all(buffer, held) ? 1 : 0;
++    held += (size_t)count;
++    const size_t done = decode(buffer, held, position);
++    if (write_all(buffer, done)) return 1;
++    held -= done;
++    position += (uint32_t)done;
++    memmove(buffer, buffer + done, held);
++  }
++}

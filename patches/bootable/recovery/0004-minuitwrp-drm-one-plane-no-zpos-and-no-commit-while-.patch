@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: ef60-port <ef60-port@localhost>
 Date: Fri, 25 Dec 2026 13:40:30 +0900
-Subject: [PATCH 04/55] minuitwrp: drm: one plane, no zpos and no commit while
+Subject: [PATCH 04/58] minuitwrp: drm: one plane, no zpos and no commit while
  blanked on upstream DRM
 
 msm mdp5 (mainline) has no SDE "mode_properties": the backend used two
