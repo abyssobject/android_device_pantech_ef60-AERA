@@ -1,0 +1,217 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: abyssobject <42962665+abyssobject@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 08:04:48 +0900
+Subject: [PATCH 61/65] appvault: work on ARM32 recovery user data
+
+Add the user data view the vault reads apps from.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ aeraui/Android.bp                         |  1 +
+ aeraui/features/backup/user_data_view.cpp | 64 +++++++++++++++++++++++
+ aeraui/features/backup/user_data_view.hpp | 29 ++++++++++
+ aeraui/scenes/appvault_scene.cpp          | 35 ++++++++++++-
+ 4 files changed, 128 insertions(+), 1 deletion(-)
+ create mode 100644 aeraui/features/backup/user_data_view.cpp
+ create mode 100644 aeraui/features/backup/user_data_view.hpp
+
+diff --git a/aeraui/Android.bp b/aeraui/Android.bp
+index f030611..08fd429 100644
+--- a/aeraui/Android.bp
++++ b/aeraui/Android.bp
+@@ -93,6 +93,7 @@ cc_library_static {
+         "features/backup/app_registration.cpp",
+         "features/backup/app_registration_io.cpp",
+         "features/backup/incremental_apks.cpp",
++        "features/backup/user_data_view.cpp",
+         "features/browser/launcher.cpp",
+         "features/browser/runtime.cpp",
+         "features/browser/session.cpp",
+diff --git a/aeraui/features/backup/user_data_view.cpp b/aeraui/features/backup/user_data_view.cpp
+new file mode 100644
+index 0000000..b95ef0b
+--- /dev/null
++++ b/aeraui/features/backup/user_data_view.cpp
+@@ -0,0 +1,64 @@
++/*
++ * Copyright (C) 2026 AERA Recovery Project contributors
++ * SPDX-License-Identifier: Apache-2.0
++ */
++#include "user_data_view.hpp"
++
++#include <sys/mount.h>
++#include <sys/stat.h>
++
++#include <cerrno>
++#include <cstdio>
++#include <cstring>
++#include <filesystem>
++#include <mutex>
++
++namespace aeraui::appvault {
++namespace {
++constexpr char kSource[] = "/data/data";
++constexpr char kTarget[] = "/data/user/0";
++
++std::mutex view_mutex;
++unsigned view_count = 0;
++bool view_mounted = false;
++
++bool Mount(std::string &error) {
++  struct stat source{}, target{};
++  // Devices without /data/data, or with /data/user/0 as a link to it, need no view.
++  if (lstat(kSource, &source) || !S_ISDIR(source.st_mode)) return true;
++  if (lstat(kTarget, &target) || !S_ISDIR(target.st_mode)) return true;
++  if (source.st_dev == target.st_dev && source.st_ino == target.st_ino) return true;
++  std::error_code code;
++  if (!std::filesystem::is_empty(kTarget, code) || code) {
++    error = "Refusing to cover a nonempty folder: /data/user/0";
++    return false;
++  }
++  if (mount(kSource, kTarget, nullptr, MS_BIND | MS_REC, nullptr)) {
++    error = std::string("Cannot show app data at /data/user/0: ") + strerror(errno);
++    return false;
++  }
++  view_mounted = true;
++  return true;
++}
++}  // namespace
++
++bool UserDataView::Prepare(int user_id, std::string &error) {
++  // Secondary users have their data directly in /data/user/<id>.
++  if (user_id != 0 || held_) return true;
++  std::lock_guard<std::mutex> lock(view_mutex);
++  if (!view_count && !Mount(error)) return false;
++  ++view_count;
++  held_ = true;
++  return true;
++}
++
++UserDataView::~UserDataView() {
++  if (!held_) return;
++  std::lock_guard<std::mutex> lock(view_mutex);
++  if (--view_count || !view_mounted) return;
++  if (umount2(kTarget, 0) && umount2(kTarget, MNT_DETACH))
++    fprintf(stderr, "App Backup Vault: cannot unmount %s: %s\n", kTarget, strerror(errno));
++  view_mounted = false;
++}
++
++}  // namespace aeraui::appvault
+diff --git a/aeraui/features/backup/user_data_view.hpp b/aeraui/features/backup/user_data_view.hpp
+new file mode 100644
+index 0000000..9d00513
+--- /dev/null
++++ b/aeraui/features/backup/user_data_view.hpp
+@@ -0,0 +1,29 @@
++/*
++ * Copyright (C) 2026 AERA Recovery Project contributors
++ * SPDX-License-Identifier: Apache-2.0
++ */
++#pragma once
++
++#include <string>
++
++namespace aeraui::appvault {
++
++// Android's init bind mounts /data/data on /data/user/0; recovery does not, so
++// there the owner's app data is missing from /data/user/0 and anything written
++// to it is hidden once Android boots. While an instance holds the view,
++// /data/user/0 shows the same directory it does in Android. Instances may
++// overlap; the last one removes the mount.
++class UserDataView {
++ public:
++  UserDataView() = default;
++  ~UserDataView();
++  UserDataView(const UserDataView &) = delete;
++  UserDataView &operator=(const UserDataView &) = delete;
++
++  bool Prepare(int user_id, std::string &error);
++
++ private:
++  bool held_ = false;
++};
++
++}  // namespace aeraui::appvault
+diff --git a/aeraui/scenes/appvault_scene.cpp b/aeraui/scenes/appvault_scene.cpp
+index 6125a3b..85f6aa5 100644
+--- a/aeraui/scenes/appvault_scene.cpp
++++ b/aeraui/scenes/appvault_scene.cpp
+@@ -13,6 +13,7 @@
+ #include <csignal>
+ #include <cstdio>
+ #include <cstring>
++#include <ctime>
+ #include <dirent.h>
+ #include <fcntl.h>
+ #include <filesystem>
+@@ -44,6 +45,7 @@
+ #include "backup/app_vault_progress.hpp"
+ #include "backup/app_registration.hpp"
+ #include "backup/incremental_apks.hpp"
++#include "backup/user_data_view.hpp"
+ #include "ui_components.hpp"
+ #include "src/misc/cache/instance/lv_image_cache.h"
+ #ifdef OF_ENABLE_WLAN
+@@ -431,6 +433,11 @@ std::vector<App> DiscoverApps(const std::atomic<bool> &cancel, int user_id,
+       !incremental.Prepare(registered, incremental_error))
+     fprintf(stderr, "App Backup Vault: %s\n", incremental_error.c_str());
+   std::vector<App> apps;
++  appvault::UserDataView user_data;
++  if (!user_data.Prepare(user_id, incremental_error)) {
++    fprintf(stderr, "App Backup Vault: %s\n", incremental_error.c_str());
++    return apps;
++  }
+   const std::string id = std::to_string(user_id);
+   const std::vector<std::string> roots = {
+       "/data/user/" + id,
+@@ -775,6 +782,27 @@ void DropSnapshotIcons(State *state) {
+ }
+ 
+ std::string SnapshotDate(const std::string &time) {
++  // restic writes RFC 3339 in its own zone (UTC here: Go cannot read
++  // recovery's POSIX TZ), so show the instant in the configured zone.
++  std::tm parsed{};
++  if (const char *rest = strptime(time.c_str(), "%Y-%m-%dT%H:%M:%S", &parsed)) {
++    if (*rest == '.')
++      for (++rest; isdigit(static_cast<unsigned char>(*rest)); ++rest) {}
++    int hours = 0, minutes = 0;
++    bool zoned = *rest == 'Z';
++    if ((*rest == '+' || *rest == '-') &&
++        sscanf(rest + 1, "%2d:%2d", &hours, &minutes) == 2)
++      zoned = true;
++    if (zoned) {
++      const long offset = (hours * 3600L + minutes * 60L) * (*rest == '-' ? -1 : 1);
++      const time_t instant = timegm(&parsed) - offset;
++      std::tm local{};
++      char text[32];
++      if (localtime_r(&instant, &local) &&
++          strftime(text, sizeof(text), "%Y-%m-%d %H:%M", &local))
++        return text;
++    }
++  }
+   if (time.size() >= 16) {
+     std::string date = time.substr(0, 16);
+     if (date[10] == 'T') date[10] = ' ';
+@@ -950,8 +978,12 @@ void Worker(State *state, Work work, std::vector<std::string> paths,
+     return;
+   }
+ #endif
++  appvault::UserDataView user_data;
+   appvault::IncrementalApkViews incremental;
+   if (work == Work::kBackup || work == Work::kRestore) {
++    if (!user_data.Prepare(user_id, output)) {
++      fail(output); return;
++    }
+     std::vector<std::string> registered;
+     if (!appvault::RegisteredApkDirectories(registered, output)) {
+       fail(output); return;
+@@ -1464,7 +1496,8 @@ void ShowSnapshotApps(State *state, size_t snapshot_index) {
+   lv_obj_set_style_bg_opa(overlay, LV_OPA_70, 0);
+   const bool landscape = Landscape(state->screen);
+   const int sheet_width = landscape ? 2920 : 1312;
+-  const int sheet_height = landscape ? 1280 : 2520;
++  const int sheet_height = landscape ? 1280 : std::min(2520,
++      static_cast<int>(lv_obj_get_height(state->screen)) - 240);
+   auto *sheet = lv_obj_create(overlay);
+   Panel(sheet, 48, kMainSheet);
+   lv_obj_set_size(sheet, sheet_width, sheet_height);

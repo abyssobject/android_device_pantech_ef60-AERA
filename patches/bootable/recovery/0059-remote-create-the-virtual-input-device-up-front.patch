@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: abyssobject <42962665+abyssobject@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 08:04:48 +0900
+Subject: [PATCH 59/65] remote: create the virtual input device up front
+
+The first remote touch was lost while the device was still being registered.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ aera_remote/aera_remote.cpp | 1 +
+ aera_remote/input.cpp       | 6 ++++++
+ aera_remote/input.hpp       | 3 +++
+ 3 files changed, 10 insertions(+)
+
+diff --git a/aera_remote/aera_remote.cpp b/aera_remote/aera_remote.cpp
+index cdfa3a5..77bdc73 100644
+--- a/aera_remote/aera_remote.cpp
++++ b/aera_remote/aera_remote.cpp
+@@ -399,6 +399,7 @@ bool Start(int port) {
+     return false;
+   }
+ 
++  input::Prepare();
+   g_access_code = GenerateCode();
+   g_listener = listener;
+   g_port = port;
+diff --git a/aera_remote/input.cpp b/aera_remote/input.cpp
+index 0811835..62690e3 100644
+--- a/aera_remote/input.cpp
++++ b/aera_remote/input.cpp
+@@ -153,6 +153,12 @@ bool Touch(const std::string& action, int x, int y) {
+   return false;
+ }
+ 
++void Prepare() {
++  auto& device = Shared();
++  std::lock_guard<std::mutex> guard(device.lock);
++  Open(&device);
++}
++
+ bool Key(const std::string& name) {
+   const int code = KeyCode(name);
+   if (code < 0) return false;
+diff --git a/aera_remote/input.hpp b/aera_remote/input.hpp
+index 98fc555..b6b116e 100644
+--- a/aera_remote/input.hpp
++++ b/aera_remote/input.hpp
+@@ -5,6 +5,9 @@
+ 
+ namespace aera::remote::input {
+ 
++// Create the virtual input device now, so that the UI has opened it before the
++// first remote event arrives; events sent to a device nobody reads are lost.
++void Prepare();
+ bool Touch(const std::string& action, int x, int y);
+ bool Key(const std::string& name);
+ void Shutdown();

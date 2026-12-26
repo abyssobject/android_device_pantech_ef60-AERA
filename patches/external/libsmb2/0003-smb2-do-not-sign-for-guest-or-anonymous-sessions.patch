@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: abyssobject <42962665+abyssobject@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 08:04:48 +0900
+Subject: [PATCH 3/3] smb2: do not sign for guest or anonymous sessions
+
+SMB 3.1.1 tree connect was always signed; Samba refuses that for a guest session (MS-SMB2 3.2.5.3.1).
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ include/libsmb2-private.h | 2 ++
+ lib/libsmb2.c             | 6 ++++++
+ lib/pdu.c                 | 3 ++-
+ 3 files changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/include/libsmb2-private.h b/include/libsmb2-private.h
+index ae300ae..00aff7b 100644
+--- a/include/libsmb2-private.h
++++ b/include/libsmb2-private.h
+@@ -235,6 +235,8 @@ struct smb2_context {
+         uint8_t seal:1;
+         int8_t seal_requested;
+         uint8_t sign:1;
++        /* guest or anonymous session: it has no key to sign with */
++        uint8_t session_unsigned:1;
+         /* SMB3 encryption keys derived; sealed clients refuse plaintext from here on */
+         uint8_t enc_keys_ready:1;
+         uint8_t signing_key[SMB2_KEY_SIZE];
+diff --git a/lib/libsmb2.c b/lib/libsmb2.c
+index 1f92f25..3a872b9 100644
+--- a/lib/libsmb2.c
++++ b/lib/libsmb2.c
+@@ -830,6 +830,12 @@ session_setup_cb(struct smb2_context *smb2, int status,
+                 return;
+         }
+ 
++        /* MS-SMB2 3.2.5.3.1: a guest or anonymous session is not signed. If
++         * signing is required, session setup fails below instead. */
++        smb2->session_unsigned = !smb2->sign &&
++                (rep->session_flags & (SMB2_SESSION_FLAG_IS_GUEST |
++                                       SMB2_SESSION_FLAG_IS_NULL));
++
+         if (smb2->seal_requested != SMB2_SEAL_NONE &&
+             (rep->session_flags & SMB2_SESSION_FLAG_IS_ENCRYPT_DATA)) {
+                 smb2->seal = 1;
+diff --git a/lib/pdu.c b/lib/pdu.c
+index 059630d..cbca1c4 100644
+--- a/lib/pdu.c
++++ b/lib/pdu.c
+@@ -754,7 +754,8 @@ smb2_queue_pdu(struct smb2_context *smb2, struct smb2_pdu *pdu)
+                 }
+ 
+                 if (smb2->sign ||
+-                    (p->header.command == SMB2_TREE_CONNECT && smb2->dialect == SMB2_VERSION_0311 && !smb2->seal)) {
++                    (p->header.command == SMB2_TREE_CONNECT && smb2->dialect == SMB2_VERSION_0311 && !smb2->seal &&
++                     !smb2->session_unsigned)) {
+                         if (smb2_pdu_add_signature(smb2, p) < 0) {
+                                 smb2_set_error(smb2, "Failure to add "
+                                                "signature. %s",

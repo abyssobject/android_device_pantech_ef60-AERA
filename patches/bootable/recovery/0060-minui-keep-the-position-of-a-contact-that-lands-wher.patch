@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: abyssobject <42962665+abyssobject@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 08:04:48 +0900
+Subject: [PATCH 60/65] minui: keep the position of a contact that lands where
+ the last one was
+
+The kernel does not repeat unchanged ABS_MT values, also after reopening the device.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ minuitwrp/events.cpp | 23 ++++++++++++++++++++---
+ 1 file changed, 20 insertions(+), 3 deletions(-)
+
+diff --git a/minuitwrp/events.cpp b/minuitwrp/events.cpp
+index 1e8db5b..24a7754 100644
+--- a/minuitwrp/events.cpp
++++ b/minuitwrp/events.cpp
+@@ -525,6 +525,21 @@ static int vk_init(struct ev *e)
+     ioctl(e->fd->fd, EVIOCGABS(ABS_MT_POSITION_Y), &e->mt_p.yi);
+     e->mt_p.synced = 0;
+     e->mt_p.valid = 0;
++#ifdef EVIOCGMTSLOTS
++    // Start from the position the kernel holds for slot 0: it is not sent again
++    // when the first contact after (re)opening the device lands on it.
++    for (int axis : {ABS_MT_POSITION_X, ABS_MT_POSITION_Y}) {
++        struct { __u32 code; __s32 value; } slot = { static_cast<__u32>(axis), 0 };
++        if (ioctl(e->fd->fd, EVIOCGMTSLOTS(sizeof(slot)), &slot) < 0) continue;
++        if (axis == ABS_MT_POSITION_X) {
++            e->mt_p.x = slot.value;
++            e->mt_p.valid |= 0x01;
++        } else {
++            e->mt_p.y = slot.value;
++            e->mt_p.valid |= 0x02;
++        }
++    }
++#endif
+     e->mt_slots[0].xi = e->mt_slots[1].xi = e->mt_p.xi;
+     e->mt_slots[0].yi = e->mt_slots[1].yi = e->mt_p.yi;
+     e->mt_slots[0].synced = e->mt_slots[1].synced = 0;
+@@ -930,10 +945,12 @@ static int vk_modify(struct ev *e, struct input_event *ev)
+                 if (use_tracking_id_negative_as_touch_release)
+                     printf("using ABS_MT_TRACKING_ID value -1 to indicate touch releases\n");
+ #endif
+-            } else if (e->p.x || e->p.y) {
++            } else {
+                 // The kernel does not repeat a value that did not change. A new contact on the
+-                // very pixel of the last one comes without a position: it is still in p.
+-                e->p.synced |= 0x03;
++                // very pixel of the last one comes without a position: it is still in p, or in
++                // mt_p for devices which only report multi-touch axes (AERA Remote Input).
++                if (e->p.valid == 0x03) e->p.synced |= 0x03;
++                if (e->mt_p.valid == 0x03) e->mt_p.synced |= 0x03;
+             }
+ #ifdef _EVENT_LOGGING
+             printf("EV: %s => EV_ABS ABS_MT_TRACKING_ID %d\n", e->deviceName, ev->value);

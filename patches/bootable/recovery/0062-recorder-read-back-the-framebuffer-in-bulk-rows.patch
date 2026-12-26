@@ -1,0 +1,130 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: abyssobject <42962665+abyssobject@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 08:04:48 +0900
+Subject: [PATCH 62/65] recorder: read back the framebuffer in bulk rows
+
+Presented buffers are write-combined; also consume a pending ack before dropping a frame.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ aeraui/features/recorder/service.cpp | 80 +++++++++++++++++++---------
+ 1 file changed, 55 insertions(+), 25 deletions(-)
+
+diff --git a/aeraui/features/recorder/service.cpp b/aeraui/features/recorder/service.cpp
+index 58a54b2..28eb3a2 100644
+--- a/aeraui/features/recorder/service.cpp
++++ b/aeraui/features/recorder/service.cpp
+@@ -21,6 +21,7 @@
+ #include <thread>
+ #include <time.h>
+ #include <unistd.h>
++#include <vector>
+ 
+ #include <android/log.h>
+ #include <minuitwrp/minui.h>
+@@ -314,8 +315,20 @@ class Service {
+     const uint64_t interval = 1000000000ULL / fps_;
+     next_frame_ns_ = std::max(next_frame_ns_ + interval, now + interval);
+     if (frame_pending_) {
+-      ++dropped_;
+-      return;
++      // Poll() runs before rendering, so an acknowledgement that arrived while
++      // this frame was being drawn is still unread here.
++      Message ack;
++      const ssize_t count = recv(control_, &ack, sizeof(ack),
++                                 MSG_DONTWAIT | MSG_TRUNC | MSG_PEEK);
++      if (count == sizeof(ack) && ack.magic == kMagic &&
++          ack.kind == Kind::kAck && ack.sequence == sequence_ &&
++          recv(control_, &ack, sizeof(ack), MSG_DONTWAIT) == sizeof(ack)) {
++        frames_ = ack.frames;
++        frame_pending_ = false;
++      } else {
++        ++dropped_;
++        return;
++      }
+     }
+     const gr_surface presented = gr_drm_get_presented_surface();
+     const auto *source = static_cast<const GRSurface *>(presented);
+@@ -324,35 +337,51 @@ class Service {
+       ++dropped_;
+       return;
+     }
++    const bool bgra = source->format == GGL_PIXEL_FORMAT_BGRA_8888;
++    const bool rgb565 = source->format == GGL_PIXEL_FORMAT_RGB_565;
++    if (!bgra && !rgb565 && source->format != GGL_PIXEL_FORMAT_RGBA_8888 &&
++        source->format != GGL_PIXEL_FORMAT_RGBX_8888) {
++      ++dropped_;
++      return;
++    }
+     const uint32_t next = sequence_ + 1;
+     uint8_t *destination = shared_ +
+         static_cast<size_t>(next % kFrameSlots) * frame_bytes_;
++    // The presented buffer is GPU memory mapped write-combined, where every
++    // small CPU read goes to RAM. Fetch each needed row once in bulk into
++    // cached memory and sample from that copy.
++    const size_t source_pixel = rgb565 ? 2U : 4U;
++    row_.resize((source->width * source_pixel + 3U) / 4U);
++    columns_.resize(width_);
++    for (uint32_t x = 0; x < width_; ++x)
++      columns_[x] = static_cast<uint64_t>(x) * source->width / width_;
++    uint32_t cached = UINT32_MAX;
+     for (uint32_t y = 0; y < height_; ++y) {
+       const uint32_t sy = static_cast<uint64_t>(y) * source->height / height_;
+-      const uint8_t *row = source->data +
+-          static_cast<size_t>(sy) * source->row_bytes;
+-      uint8_t *out = destination + static_cast<size_t>(y) * width_ * 4U;
+-      for (uint32_t x = 0; x < width_; ++x) {
+-        const uint32_t sx = static_cast<uint64_t>(x) * source->width / width_;
+-        if (source->format == GGL_PIXEL_FORMAT_BGRA_8888) {
+-          const uint8_t *pixel = row + static_cast<size_t>(sx) * 4U;
+-          out[0] = pixel[2]; out[1] = pixel[1]; out[2] = pixel[0]; out[3] = 255;
+-        } else if (source->format == GGL_PIXEL_FORMAT_RGBA_8888 ||
+-                   source->format == GGL_PIXEL_FORMAT_RGBX_8888) {
+-          const uint8_t *pixel = row + static_cast<size_t>(sx) * 4U;
+-          out[0] = pixel[0]; out[1] = pixel[1]; out[2] = pixel[2]; out[3] = 255;
+-        } else if (source->format == GGL_PIXEL_FORMAT_RGB_565) {
+-          const uint8_t *pixel = row + static_cast<size_t>(sx) * 2U;
+-          const uint16_t value = pixel[0] | (static_cast<uint16_t>(pixel[1]) << 8);
+-          out[0] = static_cast<uint8_t>(((value >> 11) & 31) * 255 / 31);
+-          out[1] = static_cast<uint8_t>(((value >> 5) & 63) * 255 / 63);
+-          out[2] = static_cast<uint8_t>((value & 31) * 255 / 31);
+-          out[3] = 255;
+-        } else {
+-          ++dropped_;
+-          return;
++      if (sy != cached) {
++        memcpy(row_.data(),
++               source->data + static_cast<size_t>(sy) * source->row_bytes,
++               source->width * source_pixel);
++        cached = sy;
++      }
++      auto *out = reinterpret_cast<uint32_t *>(
++          destination + static_cast<size_t>(y) * width_ * 4U);
++      if (rgb565) {
++        const auto *row = reinterpret_cast<const uint16_t *>(row_.data());
++        for (uint32_t x = 0; x < width_; ++x) {
++          const uint32_t value = row[columns_[x]];
++          out[x] = (((value >> 11) & 31) * 255 / 31) |
++              ((((value >> 5) & 63) * 255 / 63) << 8) |
++              (((value & 31) * 255 / 31) << 16) | 0xff000000U;
++        }
++      } else {
++        for (uint32_t x = 0; x < width_; ++x) {
++          uint32_t pixel = row_[columns_[x]];
++          if (bgra)
++            pixel = (pixel & 0x0000ff00U) | ((pixel >> 16) & 0xffU) |
++                    ((pixel & 0xffU) << 16);
++          out[x] = pixel | 0xff000000U;
+         }
+-        out += 4;
+       }
+     }
+     Message message;
+@@ -499,6 +528,7 @@ class Service {
+   uint32_t short_edge_ = 720;
+   uint32_t fps_ = 30;
+   uint32_t frame_bytes_ = 0;
++  std::vector<uint32_t> row_, columns_;
+   uint32_t sequence_ = 0;
+   uint64_t frames_ = 0;
+   uint64_t dropped_ = 0;

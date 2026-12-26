@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: abyssobject <42962665+abyssobject@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 08:04:48 +0900
+Subject: [PATCH 63/65] audio: drain the null sink in real time
+
+Clients use the blocking write as their clock.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ aeraui/features/audio/null_bridge.c | 34 ++++++++++++++++++++++++++---
+ 1 file changed, 31 insertions(+), 3 deletions(-)
+
+diff --git a/aeraui/features/audio/null_bridge.c b/aeraui/features/audio/null_bridge.c
+index 5222f69..52278de 100644
+--- a/aeraui/features/audio/null_bridge.c
++++ b/aeraui/features/audio/null_bridge.c
+@@ -17,6 +17,7 @@
+ #include <sys/socket.h>
+ #include <sys/types.h>
+ #include <sys/un.h>
++#include <time.h>
+ #include <unistd.h>
+ 
+ static const uid_t kBrowserUid = 99090;
+@@ -49,6 +50,22 @@ static int ReadAll(int fd, void* output, size_t size) {
+   return size == 0;
+ }
+ 
++static const uint64_t kSecond = 1000000000ULL;
++
++static uint64_t Now(void) {
++  struct timespec time;
++  clock_gettime(CLOCK_MONOTONIC, &time);
++  return (uint64_t)time.tv_sec * kSecond + (uint64_t)time.tv_nsec;
++}
++
++static void SleepUntil(uint64_t deadline) {
++  const struct timespec time = {(time_t)(deadline / kSecond),
++                                (long)(deadline % kSecond)};
++  while (!g_stop &&
++         clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &time, NULL) == EINTR) {
++  }
++}
++
+ static void DrainClient(int client) {
+   struct ucred credentials = {0};
+   socklen_t credentials_size = sizeof(credentials);
+@@ -66,12 +83,23 @@ static void DrainClient(int client) {
+     return;
+   }
+ 
+-  uint8_t buffer[8192];
++  /* A silent device still has to play in real time: clients use the blocking
++   * write as their clock, and draining at once would let them run unthrottled. */
++  const uint64_t bytes_per_second = kRate * kChannels * (kBits / 8);
++  uint8_t buffer[1920]; /* 10 ms */
++  uint64_t start = 0, played = 0;
+   while (!g_stop) {
+     const ssize_t count = read(client, buffer, sizeof(buffer));
+-    if (count > 0) continue;
+     if (count < 0 && errno == EINTR) continue;
+-    break;
++    if (count <= 0) break;
++    const uint64_t now = Now();
++    /* Start over after an underrun (pause, seek) instead of catching up. */
++    if (!start || now > start + played * kSecond / bytes_per_second + kSecond / 10) {
++      start = now;
++      played = 0;
++    }
++    played += (uint64_t)count;
++    SleepUntil(start + played * kSecond / bytes_per_second);
+   }
+ }
+ 

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: ef60-port <ef60-port@localhost>
 Date: Fri, 25 Dec 2026 12:37:52 +0900
-Subject: [PATCH 03/58] runtime compression: the payload may be stored outside
+Subject: [PATCH 03/65] runtime compression: the payload may be stored outside
  the ramdisk
 
 A boot loader with a fixed, small ramdisk area cannot load the packed runtime. With --external-payload the XZ archive is not put into the ramdisk: the image build stores it at the end of the partition, the ramdisk holds offset, size and SHA-256, and init copies and checks it before unpacking (on init, when the block devices exist).

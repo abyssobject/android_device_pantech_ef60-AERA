@@ -1,0 +1,310 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: abyssobject <42962665+abyssobject@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 08:04:48 +0900
+Subject: [PATCH 64/65] ui: decode WebP pictures and restore the Streams list
+ status
+
+YouTube serves WebP thumbnails under .jpg names. The bundled decoder cannot rescale, so decode full size and scale afterwards.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ aeraui/components/picture_decode.cpp | 142 ++++++++++++++++++++++++---
+ aeraui/components/picture_decode.hpp |   3 +
+ aeraui/scenes/gallery_scene.cpp      |   2 +-
+ aeraui/scenes/streams_scene.cpp      |   9 +-
+ 4 files changed, 138 insertions(+), 18 deletions(-)
+
+diff --git a/aeraui/components/picture_decode.cpp b/aeraui/components/picture_decode.cpp
+index 358bdb9..5022335 100644
+--- a/aeraui/components/picture_decode.cpp
++++ b/aeraui/components/picture_decode.cpp
+@@ -11,6 +11,7 @@
+ #include <vector>
+ #include <jpeglib.h>
+ #include <png.h>
++#include <webp/decode.h>
+ #include "src/libs/tjpgd/tjpgd.h"
+ 
+ namespace aeraui {
+@@ -49,8 +50,46 @@ void ScaleBgra(const uint8_t *source, uint32_t source_width,
+   }
+ }
+ 
++// Center-crops the decoded picture to the box aspect ratio and area-averages it
++// down to the box, so a thumbnail that fills its tile is not upscaled.
++void CoverBox(PictureData &out, uint32_t box_width, uint32_t box_height) {
++  if (!out.pixels || out.cancelled) return;
++  uint32_t crop_width = out.width, crop_height = out.height;
++  if (uint64_t(out.width) * box_height > uint64_t(out.height) * box_width)
++    crop_width = std::max<uint64_t>(1, uint64_t(out.height) * box_width / box_height);
++  else
++    crop_height = std::max<uint64_t>(1, uint64_t(out.width) * box_height / box_width);
++  const uint32_t width = std::min(box_width, crop_width);
++  const uint32_t height = std::min(box_height, crop_height);
++  if (width == out.width && height == out.height) return;
++  auto *pixels = static_cast<uint8_t *>(malloc(size_t(width) * height * 4));
++  if (!pixels) return;  // the uncropped picture is still usable
++  const uint32_t left = (out.width - crop_width) / 2;
++  const uint32_t top = (out.height - crop_height) / 2;
++  for (uint32_t y = 0; y < height; ++y) {
++    const uint32_t y0 = top + uint64_t(y) * crop_height / height;
++    const uint32_t y1 = top + uint64_t(y + 1) * crop_height / height;
++    for (uint32_t x = 0; x < width; ++x) {
++      const uint32_t x0 = left + uint64_t(x) * crop_width / width;
++      const uint32_t x1 = left + uint64_t(x + 1) * crop_width / width;
++      uint32_t sum[4] = {};
++      for (uint32_t sy = y0; sy < y1; ++sy)
++        for (uint32_t sx = x0; sx < x1; ++sx)
++          for (int c = 0; c < 4; ++c)
++            sum[c] += out.pixels[(size_t(sy) * out.width + sx) * 4 + c];
++      const uint32_t count = (y1 - y0) * (x1 - x0);
++      for (int c = 0; c < 4; ++c)
++        pixels[(size_t(y) * width + x) * 4 + c] = sum[c] / count;
++    }
++  }
++  free(out.pixels);
++  out.pixels = pixels;
++  out.width = width;
++  out.height = height;
++}
++
+ void Png(FILE *file, PictureData &out, uint32_t max_width,
+-         uint32_t max_height) {
++         uint32_t max_height, bool cover) {
+   png_image image{};
+   image.version = PNG_IMAGE_VERSION;
+   if (!png_image_begin_read_from_stdio(&image, file)) {
+@@ -61,7 +100,7 @@ void Png(FILE *file, PictureData &out, uint32_t max_width,
+   image.format = PNG_FORMAT_BGRA;
+   out.original_width = image.width;
+   out.original_height = image.height;
+-  const bool scale = max_width && max_height &&
++  const bool scale = !cover && max_width && max_height &&
+       (image.width > max_width || image.height > max_height);
+   if (!scale) {
+     if (!out.cancelled && Allocate(out, image.width, image.height) &&
+@@ -138,7 +177,7 @@ void LibJpegErrorExit(j_common_ptr decoder) {
+ }
+ 
+ void ProgressiveJpeg(FILE *file, PictureData &out, uint32_t max_width,
+-                     uint32_t max_height) {
++                     uint32_t max_height, bool cover) {
+   rewind(file);
+   jpeg_decompress_struct decoder{};
+   LibJpegError error{};
+@@ -173,10 +212,12 @@ void ProgressiveJpeg(FILE *file, PictureData &out, uint32_t max_width,
+   decoder.scale_num = 1;
+   decoder.scale_denom = 1;
+   while (decoder.scale_denom < 8 &&
+-         ((decoder.image_width + decoder.scale_denom - 1) /
+-                  decoder.scale_denom > width_limit ||
+-          (decoder.image_height + decoder.scale_denom - 1) /
+-                  decoder.scale_denom > height_limit))
++         (cover ? decoder.image_width / (decoder.scale_denom * 2) >= width_limit &&
++                  decoder.image_height / (decoder.scale_denom * 2) >= height_limit
++                : (decoder.image_width + decoder.scale_denom - 1) /
++                          decoder.scale_denom > width_limit ||
++                  (decoder.image_height + decoder.scale_denom - 1) /
++                          decoder.scale_denom > height_limit))
+     decoder.scale_denom *= 2;
+   decoder.out_color_space = JCS_RGB;
+   jpeg_start_decompress(&decoder);
+@@ -218,7 +259,7 @@ void ProgressiveJpeg(FILE *file, PictureData &out, uint32_t max_width,
+ }
+ 
+ void Jpeg(FILE *file, PictureData &out, uint32_t max_width,
+-          uint32_t max_height) {
++          uint32_t max_height, bool cover) {
+   static_assert(JD_FORMAT == 0, "Picture viewer requires RGB888 JPEG output");
+   static_assert(JD_USE_SCALE == 0, "Use bounded output sampling, not TJpgDec scaling");
+   alignas(16) std::array<uint8_t, 32768> work{};
+@@ -228,7 +269,7 @@ void Jpeg(FILE *file, PictureData &out, uint32_t max_width,
+     // TJpgDec deliberately stays as the tiny baseline fast path. Telegram and
+     // many cameras emit progressive JPEGs, so use bounded libjpeg decoding for
+     // formats that TJpgDec cannot prepare.
+-    ProgressiveJpeg(file, out, max_width, max_height);
++    ProgressiveJpeg(file, out, max_width, max_height, cover);
+     return;
+   }
+   if (!decoder.width || !decoder.height || decoder.width > 16384 || decoder.height > 16384 ||
+@@ -238,8 +279,10 @@ void Jpeg(FILE *file, PictureData &out, uint32_t max_width,
+   }
+   const uint32_t width_limit = max_width ? max_width : 2048;
+   const uint32_t height_limit = max_height ? max_height : 2048;
+-  while ((decoder.width + input.step - 1) / input.step > width_limit ||
+-         (decoder.height + input.step - 1) / input.step > height_limit)
++  while (cover ? decoder.width / (input.step * 2) >= width_limit &&
++                 decoder.height / (input.step * 2) >= height_limit
++               : (decoder.width + input.step - 1) / input.step > width_limit ||
++                 (decoder.height + input.step - 1) / input.step > height_limit)
+     input.step *= 2;
+   out.original_width = decoder.width;
+   out.original_height = decoder.height;
+@@ -248,8 +291,66 @@ void Jpeg(FILE *file, PictureData &out, uint32_t max_width,
+       jd_decomp(&decoder, WriteJpeg, 0) != JDR_OK)
+     out.error = "JPEG decoding failed; the file may be damaged or unsupported.";
+ }
++
++// Video sites answer a thumbnail request for a ".jpg" address with WebP.
++void Webp(FILE *file, size_t length, PictureData &out, uint32_t max_width,
++          uint32_t max_height, bool cover) {
++  std::vector<uint8_t> data(length);
++  if (fread(data.data(), 1, length, file) != length) {
++    out.error = "Cannot read this image.";
++    return;
++  }
++  WebPDecoderConfig config;
++  if (!WebPInitDecoderConfig(&config) ||
++      WebPGetFeatures(data.data(), length, &config.input) != VP8_STATUS_OK ||
++      config.input.has_animation || config.input.width <= 0 ||
++      config.input.height <= 0) {
++    out.error = "WebP decoding failed; the file may be damaged or unsupported.";
++    return;
++  }
++  const uint32_t source_width = config.input.width;
++  const uint32_t source_height = config.input.height;
++  if (uint64_t(source_width) * source_height > 64 * 1024 * 1024) {
++    out.error = "WebP dimensions exceed the preview limit.";
++    return;
++  }
++  const uint32_t width_limit = max_width ? max_width : 2048;
++  const uint32_t height_limit = max_height ? max_height : 2048;
++  // Halve only while the result still fills the box, so that a picture slightly
++  // larger than it is not shrunk and then stretched.
++  uint32_t step = 1;
++  while (cover ? source_width / (step * 2) >= width_limit &&
++                 source_height / (step * 2) >= height_limit
++               : source_width / (step * 2) >= width_limit ||
++                 source_height / (step * 2) >= height_limit)
++    step *= 2;
++  out.original_width = source_width;
++  out.original_height = source_height;
++  // The bundled decoder is built without rescaling (WEBP_REDUCE_SIZE).
++  if (!Allocate(out, source_width, source_height)) return;
++  if (!WebPDecodeBGRAInto(data.data(), length, out.pixels,
++                          size_t(source_width) * source_height * 4,
++                          source_width * 4)) {
++    out.error = "WebP decoding failed; the file may be damaged or unsupported.";
++    return;
++  }
++  if (step == 1) return;
++  const uint32_t width = (source_width + step - 1) / step;
++  const uint32_t height = (source_height + step - 1) / step;
++  auto *pixels = static_cast<uint8_t *>(malloc(size_t(width) * height * 4));
++  if (!pixels) {
++    out.error = "Not enough memory to preview this image.";
++    return;
++  }
++  ScaleBgra(out.pixels, source_width, source_height, pixels, width, height);
++  free(out.pixels);
++  out.pixels = pixels;
++  out.width = width;
++  out.height = height;
++}
++
+ void DecodeFile(const std::string &path, PictureData &out,
+-                uint32_t max_width, uint32_t max_height) {
++                uint32_t max_width, uint32_t max_height, bool cover = false) {
+   std::unique_ptr<FILE, decltype(&fclose)> file(fopen(path.c_str(), "rb"), fclose);
+   struct stat info{};
+   if (out.cancelled) {
+@@ -261,15 +362,19 @@ void DecodeFile(const std::string &path, PictureData &out,
+   else if (info.st_size <= 0 || uint64_t(info.st_size) > kMaxFileBytes)
+     out.error = "Image is empty or exceeds the 32 MiB file-size limit.";
+   else {
+-    std::array<uint8_t, 8> signature{};
++    std::array<uint8_t, 12> signature{};
+     const size_t count = fread(signature.data(), 1, signature.size(), file.get());
+     rewind(file.get());
+-    if (count == 8 && png_sig_cmp(signature.data(), 0, 8) == 0)
+-      Png(file.get(), out, max_width, max_height);
++    if (count >= 8 && png_sig_cmp(signature.data(), 0, 8) == 0)
++      Png(file.get(), out, max_width, max_height, cover);
+     else if (count >= 2 && signature[0] == 0xff && signature[1] == 0xd8)
+-      Jpeg(file.get(), out, max_width, max_height);
++      Jpeg(file.get(), out, max_width, max_height, cover);
++    else if (count == signature.size() && !memcmp(signature.data(), "RIFF", 4) &&
++             !memcmp(signature.data() + 8, "WEBP", 4))
++      Webp(file.get(), info.st_size, out, max_width, max_height, cover);
+     else
+       out.error = "Not a supported PNG or JPEG image.";
++    if (cover && out.error.empty()) CoverBox(out, max_width, max_height);
+   }
+   if (!out.error.empty() || out.cancelled) {
+     free(out.pixels);
+@@ -303,4 +408,9 @@ void DecodePictureThumbnail(const std::string &path, uint32_t max_width,
+                             uint32_t max_height, PictureData &out) {
+   DecodeFile(path, out, std::max(1u, max_width), std::max(1u, max_height));
+ }
++
++void DecodePictureCover(const std::string &path, uint32_t width,
++                        uint32_t height, PictureData &out) {
++  DecodeFile(path, out, std::max(1u, width), std::max(1u, height), true);
++}
+ } // namespace aeraui
+diff --git a/aeraui/components/picture_decode.hpp b/aeraui/components/picture_decode.hpp
+index ac6f504..0bfac80 100644
+--- a/aeraui/components/picture_decode.hpp
++++ b/aeraui/components/picture_decode.hpp
+@@ -18,4 +18,7 @@ bool IsPicture(const std::string &path);
+ void DecodePicture(const std::string &path, PictureData &result);
+ void DecodePictureThumbnail(const std::string &path, uint32_t max_width,
+                             uint32_t max_height, PictureData &result);
++// Fills width x height: center-cropped, then averaged down (never enlarged).
++void DecodePictureCover(const std::string &path, uint32_t width,
++                        uint32_t height, PictureData &out);
+ } // namespace aeraui
+diff --git a/aeraui/scenes/gallery_scene.cpp b/aeraui/scenes/gallery_scene.cpp
+index bac9627..7d1c625 100644
+--- a/aeraui/scenes/gallery_scene.cpp
++++ b/aeraui/scenes/gallery_scene.cpp
+@@ -174,7 +174,7 @@ void GalleryTick(lv_timer_t *timer) {
+   std::thread([data = thumbnail->data, path = thumbnail->path,
+                width = state->preview_width,
+                height = state->preview_height] {
+-    DecodePictureThumbnail(path, width, height, *data);
++    DecodePictureCover(path, width, height, *data);
+   }).detach();
+ }
+ 
+diff --git a/aeraui/scenes/streams_scene.cpp b/aeraui/scenes/streams_scene.cpp
+index 53ef203..4e395c0 100644
+--- a/aeraui/scenes/streams_scene.cpp
++++ b/aeraui/scenes/streams_scene.cpp
+@@ -105,6 +105,8 @@ struct StreamsScene {
+   std::string query_json;
+   std::string query_error;
+   QueryKind query_kind = QueryKind::kNone;
++  // what the status line said about the list, restored after a lookup
++  std::string result_summary;
+   streams::Session session;
+   streams::Process process;
+   lv_timer_t* timer = nullptr;
+@@ -623,6 +625,7 @@ void ShowChoices(StreamsScene* scene, const Json::Value& root) {
+         choice.label, choice.detail, [scene, choice] { OpenPlayer(scene, choice); });
+     y += 174;
+   }
++  i18n::BindLabel(scene->status, scene->result_summary.c_str());
+   lv_obj_remove_flag(scene->quality, LV_OBJ_FLAG_HIDDEN);
+   lv_obj_move_foreground(scene->quality);
+ }
+@@ -741,6 +744,7 @@ void PopulateResults(StreamsScene* scene, const Json::Value& root) {
+   const std::string summary =
+       std::string(i18n::Translate(title.c_str())) + "  ·  " +
+       i18n::Format("%zu items", scene->items.size());
++  scene->result_summary = summary;
+   i18n::BindLabel(scene->status, summary.c_str());
+ }
+ 
+@@ -971,7 +975,10 @@ void PollPlayer(StreamsScene* scene) {
+     // display texture instead of blending it with the landscape placement.
+     lv_refr_now(lv_display_get_default());
+   }
+-  if (scene->session.Poll()) {
++  const bool received = scene->session.Poll();
++  if (!scene->session.Connected())
++    i18n::BindLabel(scene->status, scene->session.Status().c_str());
++  if (received) {
+     const int width = scene->session.FrameWidth();
+     const int height = scene->session.FrameHeight();
+     const uint32_t bytes = streams::FrameBytes(width, height);
