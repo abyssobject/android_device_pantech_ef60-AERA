@@ -48,6 +48,19 @@ service wpa_supplicant /system/bin/wpa_supplicant -iwlan0 -Dnl80211 -c/vendor/et
     oneshot
     seclabel u:r:recovery:s0
 
+# Set by AERA when a lock screen wants the fingerprint sensor.
+on property:vendor.aera.fingerprint.start=1
+    chown system system /dev/fpc1080
+    chmod 0660 /dev/fpc1080
+    start ef60_fingerprint
+
+service ef60_fingerprint /system/bin/sh /system/bin/ef60-fingerprint.sh
+    user root
+    group root
+    seclabel u:r:recovery:s0
+    disabled
+    oneshot
+
 # KeyMint and Gatekeeper of the ROM: keystore2 needs them to decrypt /data
 on late-init
     start ef60-keymint

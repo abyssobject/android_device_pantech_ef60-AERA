@@ -182,6 +182,15 @@ AERA_DEFAULT_TIMEZONE := JST-9;JSTDT
 # Wi-Fi, PC connection and network storage. WCNSS with the mainline wcn36xx driver: nl80211.
 # recovery/root/system/bin/ef60-wlan-up.sh brings the interface up.
 AERA_ENABLE_WLAN := 1
+
+# Fingerprint unlock with the FPC1080 on the back: the HAL module of the installed ROM,
+# copied from the system partition (ef60-fingerprint.sh) and loaded by AERA's legacy helper.
+AERA_SUPPORT_FINGERPRINT := 1
+AERA_FINGERPRINT_BACKEND := legacy
+
+# mkbootimg.mk packs the runtime itself: the decoder of its branch filter goes into the
+# bootstrap (bootable/recovery/runtime_compression).
+TARGET_RECOVERY_DEVICE_MODULES += aera-unbcj
 BOARD_WPA_SUPPLICANT_DRIVER := NL80211
 WPA_SUPPLICANT_VERSION := VER_0_8_X
 
