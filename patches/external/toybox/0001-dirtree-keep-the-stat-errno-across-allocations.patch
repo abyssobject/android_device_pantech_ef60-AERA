@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: abyssobject <42962665+abyssobject@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 12:08:08 +0900
+Subject: [PATCH] dirtree: keep the stat errno across allocations
+
+ls reported 'Invalid argument' for a missing path when the allocator changed errno (PR_SET_VMA_ANON_NAME fails without CONFIG_ANON_VMA_NAME).
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+Change-Id: Idc902ea8f4dc28709c85b8f780df66c833bb06d8
+---
+ lib/dirtree.c | 13 ++++++++++---
+ 1 file changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/lib/dirtree.c b/lib/dirtree.c
+index 5634759..ea69b81 100644
+--- a/lib/dirtree.c
++++ b/lib/dirtree.c
+@@ -29,7 +29,7 @@ struct dirtree *dirtree_add_node(struct dirtree *parent, char *name, int flags)
+ {
+   struct dirtree *dt = 0;
+   struct stat st;
+-  int len = 0, linklen = 0, statless = 0;
++  int len = 0, linklen = 0, statless = 0, err = 0;
+ 
+   if (name) {
+     // open code fd = because haven't got node to call dirtree_parentfd() on yet
+@@ -40,7 +40,7 @@ struct dirtree *dirtree_add_node(struct dirtree *parent, char *name, int flags)
+     if (fstatat(fd, name, &st, sym)) {
+       // If we got ENOENT without NOFOLLOW, try again with NOFOLLOW.
+       if (errno!=ENOENT || sym || fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW)) {
+-        if (flags&DIRTREE_STATLESS) statless++;
++        if (flags&DIRTREE_STATLESS) statless++, err = errno;
+         else goto error;
+       }
+     }
+@@ -60,13 +60,17 @@ struct dirtree *dirtree_add_node(struct dirtree *parent, char *name, int flags)
+   if (name) strcpy(dt->name, name);
+   else *dt->name = 0, dt->st.st_mode = S_IFDIR;
+   if (linklen) dt->symlink = memcpy(len+(char *)dt, libbuf, linklen);
++  if (statless) errno = err;
+ 
+   return dt;
+ 
+ error:
+   if (!(flags&DIRTREE_SHUTUP) && !isdotdot(name)) {
+-    char *path = parent ? dirtree_path(parent, 0) : "";
++    char *path;
+ 
++    err = errno;
++    path = parent ? dirtree_path(parent, 0) : "";
++    errno = err;
+     perror_msg("%s%s%s", path, parent ? "/" : "", name);
+     if (parent) free(path);
+   }
+@@ -162,7 +166,10 @@ int dirtree_recurse(struct dirtree *node,
+ 
+   if (!dir) {
+     if (!(flags & DIRTREE_SHUTUP)) {
++      int err = errno;
+       char *path = dirtree_path(node, 0);
++
++      errno = err;
+       perror_msg_raw(path);
+       free(path);
+     }

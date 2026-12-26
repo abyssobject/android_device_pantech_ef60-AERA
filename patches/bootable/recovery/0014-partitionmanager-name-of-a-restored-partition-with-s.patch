@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: abyssobject <42962665+abyssobject@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 06:28:55 +0900
-Subject: [PATCH 14/50] partitionmanager: name of a restored partition with
+Subject: [PATCH 14/55] partitionmanager: name of a restored partition with
  subpartitions
 
 The loop over the subpartitions left part_settings->Part at the last entry

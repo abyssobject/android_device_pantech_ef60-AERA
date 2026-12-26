@@ -1,0 +1,142 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: abyssobject <42962665+abyssobject@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 12:08:08 +0900
+Subject: [PATCH 54/55] ui: ignored unlock swipes, empty viewer file name,
+ wallpaper edge gap
+
+The wallpaper scale was rounded down to 1/256, leaving the right and bottom edges of a 1080 pixel wide screen uncovered.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ aeraui/components/picture_viewer.cpp | 10 ++++++----
+ aeraui/components/ui_components.hpp  |  4 ++++
+ aeraui/components/wallpaper.cpp      | 16 ++++++++++++++++
+ aeraui/scenes/home_scene.cpp         | 13 +++++++++----
+ aeraui/scenes/lock_scene.cpp         |  3 +++
+ 5 files changed, 38 insertions(+), 8 deletions(-)
+
+diff --git a/aeraui/components/picture_viewer.cpp b/aeraui/components/picture_viewer.cpp
+index 9dd17f1..6da5e84 100644
+--- a/aeraui/components/picture_viewer.cpp
++++ b/aeraui/components/picture_viewer.cpp
+@@ -205,8 +205,8 @@ void OpenPicture(lv_obj_t *screen, const std::string &path) {
+   auto *toolbar = lv_obj_create(overlay);
+   Panel(toolbar, 34, kMainPanel);
+   lv_obj_set_pos(toolbar, 38, toolbar_y);
+-  lv_obj_set_size(toolbar, lv_obj_get_width(overlay) - 76,
+-                  landscape ? 122 : 146);
++  const int toolbar_width = lv_obj_get_width(overlay) - 76;
++  lv_obj_set_size(toolbar, toolbar_width, landscape ? 122 : 146);
+   lv_obj_set_style_border_width(toolbar, 1, 0);
+   lv_obj_set_style_border_color(toolbar, kMainLine, 0);
+   lv_obj_set_style_border_opa(toolbar, LV_OPA_30, 0);
+@@ -219,8 +219,10 @@ void OpenPicture(lv_obj_t *screen, const std::string &path) {
+   auto *name = Label(toolbar, path.substr(path.find_last_of('/') + 1).c_str(),
+                      &lv_font_montserrat_32, kText);
+   lv_obj_set_pos(name, landscape ? 132 : 148, 18);
+-  lv_obj_set_width(name, lv_obj_get_width(toolbar) -
+-      (landscape ? 165 : 185));
++  // toolbar has no coordinates until the next layout pass, so its width cannot
++  // be read back here. Dots need a fixed height, or a long name wraps instead.
++  lv_obj_set_size(name, toolbar_width - (landscape ? 165 : 185),
++                  lv_font_get_line_height(&lv_font_montserrat_32));
+   lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+   state->detail = Label(toolbar, "Loading image…", &lv_font_montserrat_24,
+                         kMutedStrong);
+diff --git a/aeraui/components/ui_components.hpp b/aeraui/components/ui_components.hpp
+index 21efcc5..6f7dc6b 100644
+--- a/aeraui/components/ui_components.hpp
++++ b/aeraui/components/ui_components.hpp
+@@ -688,6 +688,10 @@ inline void ConfirmSliderTouch(lv_event_t *event) {
+     case LV_EVENT_PRESS_LOST: {
+       if (!state->dragging) break;
+       state->dragging = false;
++      // Motion is coalesced per frame, so the finger can be further along at
++      // release than the last PRESSING saw, especially after a slow frame.
++      if (lv_event_get_code(event) == LV_EVENT_RELEASED)
++        SetConfirmOffset(state, point.x - state->touch_origin_x);
+       const bool accepted =
+           state->slider_offset >= state->slider_travel * 82 / 100;
+       lv_anim_t settle;
+diff --git a/aeraui/components/wallpaper.cpp b/aeraui/components/wallpaper.cpp
+index 0a2f7a0..79fed71 100644
+--- a/aeraui/components/wallpaper.cpp
++++ b/aeraui/components/wallpaper.cpp
+@@ -29,6 +29,20 @@ void DeleteInstance(lv_event_t *event) {
+   delete instance;
+ }
+ 
++// LVGL keeps an image scale in 1/256 steps and rounds down: 1080 source pixels
++// stretched over the 1440 unit canvas became 1437, leaving the right and bottom
++// edges of the screen uncovered. Give the GPU quad the exact 16.16 ratio.
++void ExactScale(lv_event_t *event) {
++  auto *image = static_cast<lv_obj_t *>(lv_event_get_target(event));
++  auto *draw = lv_draw_task_get_image_dsc(lv_event_get_draw_task(event));
++  auto *instance = static_cast<Instance *>(lv_event_get_user_data(event));
++  if (!draw || !instance) return;
++  const uint64_t w = instance->picture->width, h = instance->picture->height;
++  draw->gpu_scale_x_q16 = uint32_t(((uint64_t(lv_obj_get_width(image)) << 16) + w - 1) / w);
++  draw->gpu_scale_y_q16 = uint32_t(((uint64_t(lv_obj_get_height(image)) << 16) + h - 1) / h);
++  draw->pivot = {0, 0};
++}
++
+ }  // namespace
+ 
+ bool Load(const std::string &path, std::string *error) {
+@@ -138,6 +152,8 @@ static bool AttachPicture(lv_obj_t *target, std::shared_ptr<PictureData> picture
+   lv_image_set_antialias(image, true);
+   lv_obj_remove_flag(image, LV_OBJ_FLAG_CLICKABLE);
+   lv_obj_remove_flag(image, LV_OBJ_FLAG_SCROLLABLE);
++  lv_obj_add_flag(image, LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS);
++  lv_obj_add_event_cb(image, ExactScale, LV_EVENT_DRAW_TASK_ADDED, instance);
+   lv_obj_add_event_cb(image, DeleteInstance, LV_EVENT_DELETE, instance);
+   lv_obj_move_background(image);
+   return true;
+diff --git a/aeraui/scenes/home_scene.cpp b/aeraui/scenes/home_scene.cpp
+index 84baeba..066d94e 100644
+--- a/aeraui/scenes/home_scene.cpp
++++ b/aeraui/scenes/home_scene.cpp
+@@ -2823,9 +2823,14 @@ void Populate(Files *state) {
+   state->entries.clear();
+   i18n::BindLabel(state->path_label, state->directory.c_str());
+   DIR *directory = opendir(state->directory.c_str());
+-  const int error = errno;
++  int error = directory ? 0 : errno;
+   if (directory) {
+-    while (auto *item = readdir(directory)) {
++    while (true) {
++      errno = 0;
++      auto *item = readdir(directory);
++      // A null entry is either the end of the folder or a read failure, such
++      // as a network share whose connection has dropped.
++      if (!item) { error = errno; break; }
+       if (!strcmp(item->d_name, ".") || !strcmp(item->d_name, "..")) continue;
+       if (item->d_name[0] == '.' && !RecoveryPreference(Preference::kHiddenFiles)) continue;
+       const std::string path = (state->directory == "/" ? "" : state->directory) + "/" + item->d_name;
+@@ -2861,10 +2866,10 @@ void Populate(Files *state) {
+         Size(static_cast<uint64_t>(storage.f_bavail) * storage.f_frsize).c_str());
+   if (RecoveryDataLocked()) capacity = "Internal storage is locked";
+   i18n::BindLabel(state->storage_label, capacity.c_str());
+-  std::string summary = directory
++  std::string summary = !error
+       ? i18n::Format("%zu items", state->entries.size())
+       : i18n::Format("Cannot open folder: %s", strerror(error));
+-  if (directory && state->entries.empty()) summary = "No files in this view";
++  if (!error && state->entries.empty()) summary = "No files in this view";
+   i18n::BindLabel(state->summary, summary.c_str());
+   RenderEntries(state);
+   lv_obj_scroll_to_y(state->list, 0, LV_ANIM_OFF);
+diff --git a/aeraui/scenes/lock_scene.cpp b/aeraui/scenes/lock_scene.cpp
+index be367f6..cd24172 100644
+--- a/aeraui/scenes/lock_scene.cpp
++++ b/aeraui/scenes/lock_scene.cpp
+@@ -288,6 +288,9 @@ void Touch(lv_event_t *event) {
+       }
+     }
+   } else if(code==LV_EVENT_RELEASED || code==LV_EVENT_PRESS_LOST) {
++    // Motion is coalesced per frame, so the finger can be further along at
++    // release than the last PRESSING saw, especially after a slow frame.
++    if(code==LV_EVENT_RELEASED && s->dragging && s->theme.unlock==0) SetOffset(s,p.x-s->origin);
+     const bool accepted=s->dragging && code==LV_EVENT_RELEASED &&
+       ((s->theme.unlock==0 && s->offset>=s->travel*75/100) ||
+        (s->theme.unlock==1 && s->origin_y-p.y>Px(s,260) && std::abs(p.x-s->origin)<Px(s,300)));

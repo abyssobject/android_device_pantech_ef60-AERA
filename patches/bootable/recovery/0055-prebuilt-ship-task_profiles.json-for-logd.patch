@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: abyssobject <42962665+abyssobject@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 12:08:08 +0900
+Subject: [PATCH 55/55] prebuilt: ship task_profiles.json for logd
+
+Without it logd restarted in a loop and Logcat stayed empty.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ prebuilt/Android.mk | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/prebuilt/Android.mk b/prebuilt/Android.mk
+index e284556..4fd7728 100644
+--- a/prebuilt/Android.mk
++++ b/prebuilt/Android.mk
+@@ -518,6 +518,15 @@ LOCAL_POST_INSTALL_CMD += \
+         LOCAL_POST_INSTALL_CMD += \
+             && cp $(TARGET_OUT_ETC)/mke2fs.conf $(TARGET_RECOVERY_ROOT_OUT)/system/etc/mke2fs.conf
+     endif
++
++    # logd aborts at startup ("failed to set background scheduling policy") when
++    # libprocessgroup cannot read /etc/task_profiles.json, leaving logcat empty.
++    ifeq ($(TWRP_INCLUDE_LOGCAT)-$(TARGET_USES_LOGD), true-true)
++        LOCAL_POST_INSTALL_CMD += \
++            && cp $(TARGET_OUT_ETC)/task_profiles.json $(TARGET_RECOVERY_ROOT_OUT)/system/etc/task_profiles.json
++        LOCAL_ADDITIONAL_DEPENDENCIES += $(TARGET_OUT_ETC)/task_profiles.json
++        LOCAL_REQUIRED_MODULES += task_profiles.json
++    endif
+ LOCAL_REQUIRED_MODULES += init_second_stage.recovery \
+     reboot.recovery \
+     plat_service_contexts \

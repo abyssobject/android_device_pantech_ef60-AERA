@@ -1,0 +1,134 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: abyssobject <42962665+abyssobject@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 12:08:08 +0900
+Subject: [PATCH 52/55] backup: no folder for adb backups, finish restore
+ progress, name incomplete backups
+
+adb backup left an empty entry in the backup list. A finished restore stayed below 100% because the total is the archive size while extraction reports file contents.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ aeraui/scenes/tool_scene.cpp | 10 ++++++++--
+ partitionmanager.cpp         | 20 +++++++++++++-------
+ progresstracking.cpp         |  8 ++++++++
+ progresstracking.hpp         |  1 +
+ twrpTar.cpp                  |  1 +
+ 5 files changed, 31 insertions(+), 9 deletions(-)
+
+diff --git a/aeraui/scenes/tool_scene.cpp b/aeraui/scenes/tool_scene.cpp
+index 084df75..14ec691 100644
+--- a/aeraui/scenes/tool_scene.cpp
++++ b/aeraui/scenes/tool_scene.cpp
+@@ -23,6 +23,7 @@
+ #include <sys/stat.h>
+ #include <sys/statvfs.h>
+ #include <thread>
++#include <unistd.h>
+ 
+ namespace aeraui {
+ namespace {
+@@ -822,9 +823,14 @@ void RestoreFolders(Tools *state) {
+       state->selected.clear();
+       state->volumes = RecoveryRestoreVolumes(path);
+       if (state->volumes.empty()) {
++        // Set_Restore_Files rejects an unfinished backup, so say that instead of
++        // the encryption hint.
++        const bool incomplete = access((path + "/.aera-incomplete").c_str(), F_OK) == 0;
+         Sheet(state->screen, "Backup unavailable",
+-              "No supported partitions were found. Encrypted backup archives "
+-              "need a separate archive-password workflow.\n\n" + path);
++              std::string(incomplete
++                  ? "This backup did not complete. Create a complete backup before restoring."
++                  : "No supported partitions were found. Encrypted backup archives "
++                    "need a separate archive-password workflow.") + "\n\n" + path);
+         state->restore_folder.clear();
+         return;
+       }
+diff --git a/partitionmanager.cpp b/partitionmanager.cpp
+index 9c242a0..57eadc0 100755
+--- a/partitionmanager.cpp
++++ b/partitionmanager.cpp
+@@ -1557,9 +1557,12 @@ bool TWPartitionManager::Backup_Partition(PartitionSettings *part_settings) {
+ 		return true;
+ 	}
+ backup_error:
+-	Clean_Backup_Folder(part_settings->Backup_Folder);
+-	TWFunc::copy_file("/tmp/recovery.log", backup_log, 0644);
+-	tw_set_default_metadata(backup_log.c_str());
++	// An adb backup is streamed to the computer and has no folder on the device.
++	if (!part_settings->adbbackup) {
++		Clean_Backup_Folder(part_settings->Backup_Folder);
++		TWFunc::copy_file("/tmp/recovery.log", backup_log, 0644);
++		tw_set_default_metadata(backup_log.c_str());
++	}
+ 	TWFunc::SetPerformanceMode(false);
+ 	return false;
+ }
+@@ -1762,7 +1765,8 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
+ 
+ 	DataManager::GetValue(TW_IS_DECRYPTED, is_decrypted);
+ 	DataManager::GetValue(TW_IS_ENCRYPTED, is_encrypted);
+-	if (!adbbackup || (!is_encrypted || (is_encrypted && is_decrypted))) {
++	// Creating a folder for an adb backup left an empty entry in the backup list.
++	if (!adbbackup) {
+ 		gui_msg(Msg("backup_folder= * Backup Folder: {1}")(part_settings.Backup_Folder));
+ 		if (!TWFunc::Create_Dir_Recursive(part_settings.Backup_Folder, 0777, AID_MEDIA_RW, AID_MEDIA_RW)) {
+ 			gui_err("fail_backup_folder=Failed to make backup folder.");
+@@ -1808,9 +1812,11 @@ int TWPartitionManager::Run_Backup(bool adbbackup) {
+ 	int img_bps = (int)part_settings.img_bytes / (int)part_settings.img_time;
+ 	unsigned long long file_bps = part_settings.file_bytes / (int)part_settings.file_time;
+ 
+-	string backup_log = part_settings.Backup_Folder + "/recovery.log";
+-	TWFunc::copy_file("/tmp/recovery.log", backup_log, 0644);
+-	tw_set_default_metadata(backup_log.c_str());
++	if (!adbbackup) {
++		string backup_log = part_settings.Backup_Folder + "/recovery.log";
++		TWFunc::copy_file("/tmp/recovery.log", backup_log, 0644);
++		tw_set_default_metadata(backup_log.c_str());
++	}
+ 
+ 	uint64_t actual_backup_size_bytes;
+ 	if (!adbbackup) {
+diff --git a/progresstracking.cpp b/progresstracking.cpp
+index 57ba8e6..6ee2292 100644
+--- a/progresstracking.cpp
++++ b/progresstracking.cpp
+@@ -74,6 +74,14 @@ void ProgressTracking::UpdateSize(const unsigned long long size) {
+ 	UpdateDisplayDetails(false);
+ }
+ 
++// A restore's partition size is the archive size, but what extraction reports is
++// file content only, so tar headers are never counted. The partition is done when
++// the extracting process has succeeded.
++void ProgressTracking::CompletePartition() {
++	current_size = partition_size;
++	UpdateDisplayDetails(true);
++}
++
+ void ProgressTracking::UpdateSizeCount(const unsigned long long size, const unsigned long long count) {
+ 	current_size = size;
+ 	current_count = count;
+diff --git a/progresstracking.hpp b/progresstracking.hpp
+index 3c5d26b..b9b64d8 100644
+--- a/progresstracking.hpp
++++ b/progresstracking.hpp
+@@ -34,6 +34,7 @@ public:
+ 	void SetLabel(const std::string& label);
+ 
+ 	void UpdateSize(const unsigned long long size);
++	void CompletePartition();
+ 	void UpdateSizeCount(const unsigned long long size, const unsigned long long count);
+ 
+ 	void DisplayFileCount(const bool display);
+diff --git a/twrpTar.cpp b/twrpTar.cpp
+index fb7f783..357044c 100644
+--- a/twrpTar.cpp
++++ b/twrpTar.cpp
+@@ -665,6 +665,7 @@ int twrpTar::extractTarFork() {
+ 			if (TWFunc::Wait_For_Child(tar_fork_pid, &status, "extractTarFork()") != 0)
+ 				return -1;
+ 			if (aera::pc::BackupCancelRequested()) return -1;
++			part_settings->progress->CompletePartition();
+ 		}
+ 	}
+ 	else // fork has failed

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: ef60-port <ef60-port@localhost>
 Date: Sat, 26 Dec 2026 03:23:56 +0900
-Subject: [PATCH 50/50] ui: keep the installer panel above Done on 16:9 screens
+Subject: [PATCH 50/55] ui: keep the installer panel above Done on 16:9 screens
 
 On a 1440x2560 logical screen the full installer panel reaches under the
 Done / Cancel sideload button, which covered View technical details. Fit

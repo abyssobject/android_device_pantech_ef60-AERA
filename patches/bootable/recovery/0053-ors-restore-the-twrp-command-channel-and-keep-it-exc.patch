@@ -1,0 +1,387 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: abyssobject <42962665+abyssobject@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 12:08:08 +0900
+Subject: [PATCH 53/55] ors: restore the twrp command channel and keep it
+ exclusive
+
+Without a reader the twrp command waited forever. Commands are serialised against each other and the UI, and long lines are no longer split into a second command. Also fixes the recents edge gesture in engine.cpp.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ aera_rpc/aera_channel.cpp    | 79 +++++++++++++++++++++++++++++++++++-
+ aera_rpc/aera_channel.hpp    |  6 +++
+ aera_rpc/aera_dispatcher.cpp | 30 +++++++++++++-
+ aera_rpc/aera_dispatcher.hpp |  5 +++
+ aeraui/core/engine.cpp       | 20 +++++++++
+ openrecoveryscript.cpp       | 12 +++++-
+ orscmd/orscmd.cpp            | 25 ++++++++----
+ 7 files changed, 163 insertions(+), 14 deletions(-)
+
+diff --git a/aera_rpc/aera_channel.cpp b/aera_rpc/aera_channel.cpp
+index 405f835..71e744d 100644
+--- a/aera_rpc/aera_channel.cpp
++++ b/aera_rpc/aera_channel.cpp
+@@ -3,17 +3,19 @@
+ 
+ #include "aera_channel.hpp"
+ 
++#include <atomic>
+ #include <cerrno>
+ #include <cstring>
+ #include <cstdio>
+ #include <fcntl.h>
++#include <poll.h>
+ #include <string>
+ #include <sys/stat.h>
++#include <thread>
+ #include <unistd.h>
+ 
+ #include "aera_dispatcher.hpp"
+ #include "aera_protocol.hpp"
+-#include "../data.hpp"
+ #include "aeraui/platform/aera_ui_host.hpp"
+ #include "../orscmd/orscmd.h"
+ #include "../twcommon.h"
+@@ -25,6 +27,44 @@ constexpr size_t kMaximumRequestBytes = 1024U * 1024U;
+ int g_input = -1;
+ int g_cancel = -1;
+ std::string g_pending;
++int g_ors = -1;
++std::atomic<bool> g_ors_running{false};
++std::atomic<bool> g_ui_busy{false};
++
++constexpr size_t kOrsCommandBytes = 1024;  // sizeof(command) in orscmd.cpp
++
++void OpenOrs() {
++  if (g_ors >= 0) close(g_ors);
++  g_ors = -1;
++  unlink(ORS_INPUT_FILE);
++  unlink(ORS_OUTPUT_FILE);
++  if (mkfifo(ORS_INPUT_FILE, 0660) != 0 || mkfifo(ORS_OUTPUT_FILE, 0666) != 0) {
++    LOGERR("ORS: could not create command channels: %s\n", strerror(errno));
++    return;
++  }
++  g_ors = open(ORS_INPUT_FILE, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
++  if (g_ors < 0)
++    LOGERR("ORS: could not open %s: %s\n", ORS_INPUT_FILE, strerror(errno));
++}
++
++// The client opens the response FIFO after it has sent the command. It keeps its
++// end of the command FIFO open while it waits, so a hang-up there means it has
++// gone and nobody will ever read the answer.
++FILE *OpenOrsOutput(int command_fd) {
++  for (;;) {
++    const int fd = open(ORS_OUTPUT_FILE, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
++    if (fd >= 0) {
++      fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
++      FILE *output = fdopen(fd, "w");
++      if (!output) close(fd);
++      return output;
++    }
++    if (errno != ENXIO) return nullptr;
++    pollfd command{command_fd, 0, 0};
++    if (poll(&command, 1, 20) > 0 && (command.revents & (POLLHUP | POLLERR)))
++      return nullptr;
++  }
++}
+ 
+ void CloseInput() {
+   if (g_input >= 0) close(g_input);
+@@ -74,12 +114,18 @@ void RespondFailure(const Request &request, const std::string &code,
+ void Channel::Setup() {
+   if (g_input < 0) OpenInput();
+   if (g_cancel < 0) OpenCancel();
++  if (g_ors < 0) OpenOrs();
+ }
+ 
+ void Channel::Shutdown() {
+   CloseInput();
+   if (g_cancel >= 0) close(g_cancel);
+   g_cancel = -1;
++  if (g_ors >= 0 && !g_ors_running.load()) {
++    close(g_ors);
++    g_ors = -1;
++    unlink(ORS_INPUT_FILE);
++  }
+   g_pending.clear();
+   set_select_fd();
+ }
+@@ -91,6 +137,35 @@ void Channel::Rearm() {
+ 
+ int Channel::InputFd() { return g_input; }
+ int Channel::CancelFd() { return g_cancel; }
++int Channel::LegacyFd() { return g_ors_running.load() ? -1 : g_ors; }
++void Channel::SetUiBusy(bool busy) { g_ui_busy.store(busy); }
++
++void Channel::HandleLegacyInput() {
++  if (g_ors < 0 || g_ors_running.load()) return;
++  char command[kOrsCommandBytes] = {};
++  if (read(g_ors, command, sizeof(command)) <= 0) {
++    OpenOrs();
++    return;
++  }
++  command[sizeof(command) - 1] = '\0';
++  // One command at a time: a later client waits for the FIFO to reappear.
++  unlink(ORS_INPUT_FILE);
++  g_ors_running.store(true);
++  const bool accepted = !g_ui_busy.load() && Dispatcher::BeginLegacy();
++  std::thread([text = std::string(command), accepted, fd = g_ors] {
++    FILE *output = OpenOrsOutput(fd);
++    if (accepted) {
++      Dispatcher::RunLegacy(output, text);
++    } else if (output) {
++      std::fputs("Another recovery operation is active\n", output);
++    }
++    // New FIFOs before the client sees the end of its answer, so that whatever
++    // runs next cannot send its command into the old one.
++    OpenOrs();
++    g_ors_running.store(false);
++    if (output) std::fclose(output);
++  }).detach();
++}
+ 
+ void Channel::HandleInput() {
+   if (g_input < 0) return;
+@@ -121,7 +196,7 @@ void Channel::HandleInput() {
+     Rearm();
+     return;
+   }
+-  if (Dispatcher::Active() || DataManager::GetIntValue("tw_busy") != 0) {
++  if (Dispatcher::Active() || g_ui_busy.load()) {
+     RespondFailure(request, "busy", "Another recovery operation is active", 1);
+     Rearm();
+     return;
+diff --git a/aera_rpc/aera_channel.hpp b/aera_rpc/aera_channel.hpp
+index 509dc68..d08eaf5 100644
+--- a/aera_rpc/aera_channel.hpp
++++ b/aera_rpc/aera_channel.hpp
+@@ -13,6 +13,12 @@ class Channel {
+   static int CancelFd();
+   static void HandleInput();
+   static bool HandleCancel();
++  // The openrecoveryscript channel of the "twrp" command line tool.
++  static int LegacyFd();
++  static void HandleLegacyInput();
++  // Set by the UI while one of its own operations runs: commands from the PC
++  // are refused during that time.
++  static void SetUiBusy(bool busy);
+ };
+ 
+ }  // namespace aera::rpc
+diff --git a/aera_rpc/aera_dispatcher.cpp b/aera_rpc/aera_dispatcher.cpp
+index 4e072bd..f26f06d 100644
+--- a/aera_rpc/aera_dispatcher.cpp
++++ b/aera_rpc/aera_dispatcher.cpp
+@@ -13,6 +13,7 @@
+ #include "aera_channel.hpp"
+ #include "aera_engine.hpp"
+ #include "aeraui/platform/aera_ui_host.h"
++#include "../openrecoveryscript.hpp"
+ #include "../partitions.hpp"
+ 
+ namespace aera::rpc {
+@@ -24,6 +25,8 @@ FILE *g_log = nullptr;
+ Request g_request;
+ std::atomic<bool> g_active{false};
+ std::atomic<bool> g_cancelled{false};
++// A "twrp" session: its client expects plain text, not RPC events.
++std::atomic<bool> g_legacy{false};
+ 
+ void FlushLog() {
+   if (g_log) std::fflush(g_log);
+@@ -106,6 +109,28 @@ int Dispatcher::RunPending() {
+   return result;
+ }
+ 
++bool Dispatcher::BeginLegacy() {
++  std::lock_guard<std::mutex> guard(g_lock);
++  if (g_active.load(std::memory_order_acquire)) return false;
++  g_legacy.store(true);
++  g_cancelled.store(false, std::memory_order_release);
++  g_active.store(true, std::memory_order_release);
++  return true;
++}
++
++void Dispatcher::RunLegacy(FILE *output, const std::string &command) {
++  if (output) {
++    gui_set_FILE(output);
++    // Run_CLI_Command ends by calling this; the channel rearms itself.
++    OpenRecoveryScript::Call_After_CLI_Command([] {});
++    OpenRecoveryScript::Run_CLI_Command(command.c_str());
++    gui_set_FILE(nullptr);
++  }
++  std::lock_guard<std::mutex> guard(g_lock);
++  g_legacy.store(false);
++  g_active.store(false, std::memory_order_release);
++}
++
+ bool Dispatcher::Active() {
+   return g_active.load(std::memory_order_acquire);
+ }
+@@ -117,13 +142,14 @@ bool Dispatcher::Cancel() {
+   const int backup = PartitionManager.Cancel_Backup();
+   std::lock_guard<std::mutex> guard(g_lock);
+   FlushLog();
+-  WriteLog(g_output, g_request.id, "Cancellation requested\n");
++  if (!g_legacy.load())
++    WriteLog(g_output, g_request.id, "Cancellation requested\n");
+   return sideload || backup == 0 || Active();
+ }
+ 
+ void Dispatcher::Progress(const std::string &phase, int percent,
+                           const Json::Value &details) {
+-  if (!Active()) return;
++  if (!Active() || g_legacy.load()) return;
+   std::lock_guard<std::mutex> guard(g_lock);
+   FlushLog();
+   WriteProgress(g_output, g_request.id, phase, percent, details);
+diff --git a/aera_rpc/aera_dispatcher.hpp b/aera_rpc/aera_dispatcher.hpp
+index 2b1e4fe..89a0c7c 100644
+--- a/aera_rpc/aera_dispatcher.hpp
++++ b/aera_rpc/aera_dispatcher.hpp
+@@ -16,6 +16,11 @@ class Dispatcher {
+   static bool Start(FILE *output, const Request &request);
+   static int RunPending();
+   static bool Active();
++  // A command of the "twrp" tool: claim the recovery, then run it. RunLegacy
++  // releases the claim; the caller owns output, which is null if the client has
++  // gone.
++  static bool BeginLegacy();
++  static void RunLegacy(FILE *output, const std::string &command);
+   static bool Cancel();
+   static void Progress(const std::string &phase, int percent,
+                        const Json::Value &details = Json::Value(Json::objectValue));
+diff --git a/aeraui/core/engine.cpp b/aeraui/core/engine.cpp
+index 93727e7..9192ca2 100644
+--- a/aeraui/core/engine.cpp
++++ b/aeraui/core/engine.cpp
+@@ -526,6 +526,14 @@ public:
+     if (!initialized_)
+       return kFrameIntervalMs;
+ #ifndef TW_OEM_BUILD
++    aera::rpc::Channel::SetUiBusy(operation_running_ || (nas_running_ && nas_interactive_) ||
++        PluginBlocksUi() || decrypt_running_ || update_running_);
++    const int ors_fd = aera::rpc::Channel::LegacyFd();
++    if (ors_fd >= 0) {
++      pollfd ors{ors_fd, POLLIN, 0};
++      if (poll(&ors, 1, 0) > 0 && (ors.revents & POLLIN))
++        aera::rpc::Channel::HandleLegacyInput();
++    }
+     const int rpc_fd = aera::rpc::Channel::InputFd();
+     if (rpc_fd >= 0) {
+       pollfd rpc{rpc_fd, POLLIN, 0};
+@@ -1034,11 +1042,16 @@ public:
+         update_installing_ ||
+         (update_running_ && update_task_ == UpdateTask::kDownload)) {
+       if (slot != 0) return;
++      const bool edge = pressed != pointer_.pressed;
+       pointer_.x = visible_x;
+       pointer_.y = visible_y;
+       pointer_.pressed = pressed;
+       CancelEdgeSwipe();
+       CancelRecentsSwipe();
++      // As below: a press and its release can arrive in one drain pass after a
++      // slow frame, and LVGL has to see both of them.
++      if (edge && !suspended_ && pointer_device_ != nullptr)
++        lv_indev_read(pointer_device_);
+       return;
+     }
+     if (PluginDesktopHandlePointer(slot, visible_x, visible_y, pressed)) {
+@@ -3412,6 +3425,13 @@ private:
+     if (DeferForPluginCatalog([this, request] { StartJob(request); })) return;
+     if (operation_running_ || wifi_running_ || nas_running_ || plugin_running_)
+       return;
++#ifndef TW_OEM_BUILD
++    if (aera::rpc::Dispatcher::Active()) {
++      widgets::Sheet(lv_screen_active(), "Recovery is busy",
++          "A command from a connected computer is still running. Try again when it finishes.");
++      return;
++    }
++#endif
+     if (plugin_api::PluginStorageBusy()) {
+       widgets::Sheet(lv_screen_active(), "Background tasks",
+           "Finish or cancel background plugin storage tasks first.");
+diff --git a/openrecoveryscript.cpp b/openrecoveryscript.cpp
+index 01dea58..9d1e746 100644
+--- a/openrecoveryscript.cpp
++++ b/openrecoveryscript.cpp
+@@ -62,7 +62,10 @@ extern "C" {
+ 
+ OpenRecoveryScript::VoidFunction OpenRecoveryScript::call_after_cli_command;
+ 
+-#define SCRIPT_COMMAND_SIZE 512
++// A "twrp" command is up to 1023 characters (orscmd.cpp), plus its newline and
++// the terminator. A shorter buffer made fgets() hand the rest of a long command
++// back as a second command.
++#define SCRIPT_COMMAND_SIZE 1025
+ 
+ int OpenRecoveryScript::check_for_script_file(void) {
+ 	std::string logDir = TWFunc::get_log_dir();
+@@ -116,6 +119,13 @@ int OpenRecoveryScript::run_script_file(void) {
+ 		while (fgets(script_line, SCRIPT_COMMAND_SIZE, fp) != NULL && ret_val == 0) {
+ 			cindex = 0;
+ 			line_len = strlen(script_line);
++			if (line_len == SCRIPT_COMMAND_SIZE - 1 && script_line[line_len - 1] != '\n') {
++				// never run what is left of the line as a command of its own
++				gui_print_color("error", "Script line is longer than %d characters, stopping.\n",
++						SCRIPT_COMMAND_SIZE - 2);
++				ret_val = 1;
++				break;
++			}
+ 			if (line_len < 2)
+ 				continue; // there's a blank line or line is too short to contain a command
+ 			//gui_print("script line: '%s'\n", script_line);
+diff --git a/orscmd/orscmd.cpp b/orscmd/orscmd.cpp
+index 34843dd..0e6c49c 100644
+--- a/orscmd/orscmd.cpp
++++ b/orscmd/orscmd.cpp
+@@ -25,6 +25,7 @@
+ #include <fcntl.h>
+ #include <errno.h>
+ #include <inttypes.h>
++#include <sys/file.h>
+ 
+ // for setcap and getcap
+ #include <sys/capability.h>
+@@ -148,12 +149,22 @@ int main(int argc, char **argv) {
+ 		len += n;
+ 	}
+ 
++	// Every client reads the same response FIFO, so a second one would take part
++	// of the first one's output. The lock goes away with the process.
++	int lock_fd = open("/tmp/orscmd.lock", O_CREAT | O_RDWR | O_CLOEXEC, 0600);
++	if (lock_fd >= 0 && flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
++		printf("Another twrp command is still running.\n");
++		return 1;
++	}
++
+ 	write_fd = open(ORS_INPUT_FILE, O_WRONLY);
+ 	if (write_fd < 0) {
+-		printf("AERA does not appear to be running. Waiting for AERA to start . . .\n");
++		printf("AERA is not ready for commands. Waiting . . .\n");
+ 		printf("Press CTRL + C to quit.\n");
+-		while (write_fd < 0)
++		while (write_fd < 0) {
++			usleep(100000); // the FIFO does not exist yet, so open() cannot block
+ 			write_fd = open(ORS_INPUT_FILE, O_WRONLY);
++		}
+ 	}
+ 	if (write(write_fd, command, sizeof(command)) != sizeof(command)) {
+ 		printf("Error sending command.\n");
+@@ -165,13 +176,9 @@ int main(int argc, char **argv) {
+ 		printf("Unable to open %s for read.\n", ORS_OUTPUT_FILE);
+ 		return -1;
+ 	}
+-	memset(&result, 0, sizeof(result));
+-	while (read(read_fd, &result, sizeof(result)) > 0) {
+-		result[510] = '\n';
+-		result[511] = '\0';
+-		printf("%s", result);
+-		memset(&result, 0, sizeof(result));
+-	}
++	ssize_t count;
++	while ((count = read(read_fd, result, sizeof(result))) > 0)
++		fwrite(result, 1, (size_t) count, stdout);
+ 	close(write_fd);
+ 	close(read_fd);
+ 	return 0;

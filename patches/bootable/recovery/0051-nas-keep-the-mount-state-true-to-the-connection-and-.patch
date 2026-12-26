@@ -1,0 +1,316 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: abyssobject <42962665+abyssobject@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 12:08:07 +0900
+Subject: [PATCH 51/55] nas: keep the mount state true to the connection and
+ reap the helper
+
+A dropped server stayed listed as mounted, the exited aera-netfs stayed a zombie, SIGPIPE could kill the helper and the settings could keep pointing at an unmounted share.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ aeraui/include/aeraui/backend.hpp |  1 +
+ aeraui/platform/aera_backend.cpp  |  1 +
+ aeraui/scenes/nas_scene.cpp       | 17 ++++---
+ data.cpp                          |  4 +-
+ nas/NasManager.cpp                | 79 ++++++++++++++++++++++++++-----
+ nas/NasManager.hpp                |  2 +
+ nas/native/filesystem.c           |  2 +
+ nas/native/main.c                 |  4 ++
+ partitions.hpp                    |  1 +
+ 9 files changed, 91 insertions(+), 20 deletions(-)
+
+diff --git a/aeraui/include/aeraui/backend.hpp b/aeraui/include/aeraui/backend.hpp
+index 7f88125..5b57e2e 100644
+--- a/aeraui/include/aeraui/backend.hpp
++++ b/aeraui/include/aeraui/backend.hpp
+@@ -622,6 +622,7 @@ bool RecoverySelectFastbootTransport(bool wireless);
+ struct NasStatus {
+   bool supported = false;
+   bool mounted = false;
++  bool connected = false;
+   bool selected = false;
+   bool key_available = false;
+   uint64_t manual_disconnect = 0;
+diff --git a/aeraui/platform/aera_backend.cpp b/aeraui/platform/aera_backend.cpp
+index ec7b355..9c5598e 100644
+--- a/aeraui/platform/aera_backend.cpp
++++ b/aeraui/platform/aera_backend.cpp
+@@ -4930,6 +4930,7 @@ NasStatus RecoveryNasStatus() {
+     }
+   }
+   status.mounted = NasManager::IsMounted();
++  status.connected = status.mounted && NasManager::IsConnected();
+   status.selected = status.mounted &&
+       DataManager::GetStrValue("tw_storage_path") == TW_NAS_MOUNT_POINT;
+   status.status = DataManager::GetStrValue(TW_NAS_STATUS_TEXT);
+diff --git a/aeraui/scenes/nas_scene.cpp b/aeraui/scenes/nas_scene.cpp
+index 6cd7290..553918d 100644
+--- a/aeraui/scenes/nas_scene.cpp
++++ b/aeraui/scenes/nas_scene.cpp
+@@ -1044,8 +1044,10 @@ void Refresh(NasUi *state) {
+   state->snapshot = RecoveryNasStatus();
+   const auto &status = state->snapshot;
+   const std::string busy_title = state->busy ? BusyTitle(state) : std::string();
++  const bool lost = status.mounted && !status.connected;
++  const bool usable = status.mounted && status.connected;
+   const char *headline = !status.supported ? "Unavailable" :
+-      state->busy ? busy_title.c_str() : status.mounted ?
++      state->busy ? busy_title.c_str() : lost ? "Not connected" : status.mounted ?
+       (status.selected ? "Mounted and in use" : "Mounted") : "Not mounted";
+   i18n::BindLabel(state->scene.status, headline);
+   std::string detail = status.status;
+@@ -1055,17 +1057,17 @@ void Refresh(NasUi *state) {
+   lv_obj_set_style_text_color(state->scene.detail, kMutedStrong, 0);
+   SetActivity(state, state->busy);
+   lv_obj_set_style_border_color(state->hero,
+-      status.mounted ? kGreen : state->busy ? kAccent : kMainLine, 0);
++      usable ? kGreen : state->busy ? kAccent : kMainLine, 0);
+   lv_obj_set_style_border_opa(state->hero,
+-      status.mounted || state->busy ? LV_OPA_60 : LV_OPA_30, 0);
++      usable || state->busy ? LV_OPA_60 : LV_OPA_30, 0);
+   lv_obj_set_style_text_color(state->status_icon,
+-      status.mounted ? kGreen : kAccent, 0);
++      usable ? kGreen : kAccent, 0);
+ 
+   auto *primary_label = lv_obj_get_child(state->scene.primary, 0);
+   i18n::BindLabel(primary_label,
+-      status.mounted ? (status.selected ? "NAS in use" : "Use NAS")
++      usable ? (status.selected ? "NAS in use" : "Use NAS")
+                      : "Mount & Use");
+-  if (!status.supported || state->busy || (status.mounted && status.selected))
++  if (!status.supported || state->busy || (usable && status.selected))
+     lv_obj_add_state(state->scene.primary, LV_STATE_DISABLED);
+   else
+     lv_obj_remove_state(state->scene.primary, LV_STATE_DISABLED);
+@@ -1139,7 +1141,8 @@ NasScene BuildNasScene(lv_obj_t *screen, ActionCallback callback,
+   lv_obj_set_pos(state->activity, landscape ? 1190 : panel_width - 122, 62);
+   lv_obj_add_flag(state->activity, LV_OBJ_FLAG_HIDDEN);
+   state->scene.primary = Button(panel, "Mount & Use", [state] {
+-    Dispatch(state, state->snapshot.mounted ? NasOperation::kUse
++    Dispatch(state, state->snapshot.mounted && state->snapshot.connected
++                        ? NasOperation::kUse
+                                             : NasOperation::kMountAndUse);
+   });
+   // The two buttons share the card width: 40 px on the left, 74 px on the
+diff --git a/data.cpp b/data.cpp
+index df87963..8171309 100644
+--- a/data.cpp
++++ b/data.cpp
+@@ -272,7 +272,9 @@ int DataManager::LoadValues(const string & filename)
+   pthread_mutex_unlock(&m_valuesLock);
+   string current = GetCurrentStoragePath();
+   TWPartition *Part = PartitionManager.Find_Partition_By_Path(current);
+-  if (!Part)
++  // A NAS mount does not survive a reboot, and its empty mount point is in RAM:
++  // backups written there would be lost.
++  if (!Part || (current == "/mnt/nas" && !Part->Is_Mounted()))
+     Part = PartitionManager.Get_Default_Storage_Partition();
+   if (Part && current != Part->Storage_Path && Part->Mount(false))
+     {
+diff --git a/nas/NasManager.cpp b/nas/NasManager.cpp
+index 10e97bc..296ad45 100644
+--- a/nas/NasManager.cpp
++++ b/nas/NasManager.cpp
+@@ -22,6 +22,7 @@
+ #include "../aera_remote/backup_cancel.hpp"
+ #include "../aera_secrets/aera_secrets.hpp"
+ #include "../data.hpp"
++#include "../partitions.hpp"
+ #include "../twcommon.h"
+ #include "../twrp-functions.hpp"
+ #include "../variables.h"
+@@ -37,6 +38,8 @@ std::string NasManager::last_error;
+ namespace {
+ const std::string kStats = NasManager::Config_Dir + "/status.json";
+ pid_t child_pid = -1;
++// Guards child_pid: the status timer and the mount/unmount worker both reap it.
++std::mutex child_mutex;
+ uint64_t baseline_errors = 0, baseline_bytes = 0;
+ pid_t baseline_pid = -1;
+ std::mutex transfer_mutex;
+@@ -55,6 +58,36 @@ bool HelperAlive(pid_t pid) {
+     std::getline(in,name);
+     return name == "aera-netfs";
+ }
++// Collects the helper once it has exited. Returns true when no child is left.
++bool ReapChild() {
++    std::lock_guard<std::mutex> guard(child_mutex);
++    if (child_pid<=0) return true;
++    int status;
++    const pid_t waited=waitpid(child_pid,&status,WNOHANG);
++    if (waited==0 || (waited<0 && errno==EINTR)) return false;
++    child_pid=-1;
++    return true;
++}
++// Ends the helper and always collects it, so no zombie is left behind.
++void StopChild() {
++    for (int i=0;i<50;++i) {
++        if (ReapChild()) return;
++        usleep(100000);
++    }
++    {
++        std::lock_guard<std::mutex> guard(child_mutex);
++        if (child_pid>0) kill(child_pid,SIGTERM);
++    }
++    for (int i=0;i<30;++i) {
++        if (ReapChild()) return;
++        usleep(100000);
++    }
++    std::lock_guard<std::mutex> guard(child_mutex);
++    if (child_pid<=0) return;
++    kill(child_pid,SIGKILL);
++    while (waitpid(child_pid,nullptr,0)<0 && errno==EINTR) {}
++    child_pid=-1;
++}
+ bool ReadStats(Stats& stats, bool require_connected=true) {
+     std::ifstream input(kStats);
+     Json::Value root;
+@@ -153,6 +186,7 @@ bool NasManager::RunDetached(const std::vector<std::string>& args) {
+         execv(argv[0],argv.data());
+         _exit(127);
+     }
++    std::lock_guard<std::mutex> guard(child_mutex);
+     child_pid=pid;
+     return true;
+ }
+@@ -208,7 +242,11 @@ bool NasManager::IsMounted() {
+ }
+ bool NasManager::Mount() {
+     last_error.clear();DataManager::SetValue(TW_NAS_LAST_ERROR,"");
+-    if (IsMounted()) return RefreshStatus();
++    if (IsMounted()) {
++        if (IsConnected()) return RefreshStatus();
++        // A mount whose server connection is gone is replaced by a new one.
++        if (!Unmount()) return false;
++    }
+     if (!TWFunc::Path_Exists(Native_Binary)) {SetError("Native SMB/SFTP support is missing from this recovery build.");return false;}
+     if (!IsFuseAvailable() || !EnsureDirectory(Config_Dir,0700) || !EnsureDirectory(Mount_Point,0777)) return false;
+     if (CacheMode()=="data") {
+@@ -226,14 +264,10 @@ bool NasManager::Mount() {
+             baseline_errors=stats.errors;baseline_bytes=stats.bytes;baseline_pid=stats.pid;
+             return RefreshStatus();
+         }
+-        int status;
+-        if (waitpid(child_pid,&status,WNOHANG)==child_pid) {child_pid=-1;break;}
++        if (ReapChild()) break;
+         usleep(100000);
+     }
+-    if (child_pid>0) {
+-        kill(child_pid,SIGTERM);
+-        for (int i=0;i<30 && waitpid(child_pid,nullptr,WNOHANG)==0;++i) usleep(100000);
+-    }
++    StopChild();
+     std::string log;
+     ReadFile(Log_File,log);
+     SetError(log.empty() ? "Native NAS mount did not become ready. Check server, credentials and Wi-Fi." : Trim(log));
+@@ -312,12 +346,28 @@ bool NasManager::Unmount() {
+     if (umount2(Mount_Point.c_str(),0)) {
+         SetError("NAS is busy. Close open files before disconnecting.");return false;
+     }
+-    if (HelperAlive(stats.pid)) kill(stats.pid,SIGTERM);
+-    if (child_pid>0) waitpid(child_pid,nullptr,WNOHANG);
+-    child_pid=-1;
++    // Unmounting ends the FUSE loop and the helper exits on its own. A helper
++    // left by an earlier recovery process is not our child and is only signalled.
++    bool own_child;
++    {
++        std::lock_guard<std::mutex> guard(child_mutex);
++        own_child=child_pid>0 && child_pid==stats.pid;
++    }
++    if (!own_child && HelperAlive(stats.pid)) kill(stats.pid,SIGTERM);
++    StopChild();
+     unlink(Config_File.c_str());unlink((Config_Dir+"/sftp.key").c_str());unlink(kStats.c_str());unlink((kStats+".cancel").c_str());
+     DataManager::SetValue(TW_NAS_MOUNTED,0);
+     DataManager::SetValue(TW_NAS_STATUS_TEXT,"NAS unmounted");
++    // Leaving the NAS selected would send backups into the empty mount point,
++    // which lives in RAM.
++    if (DataManager::GetStrValue("tw_storage_path")==Mount_Point) {
++        TWPartition* part=PartitionManager.Get_Default_Storage_Partition();
++        const std::string path=part ? part->Get_Storage_Path() : "/";
++        DataManager::SetValue("tw_storage_path",path);
++        DataManager::SetValue(TW_ZIP_LOCATION_VAR,path);
++        DataManager::SetValue(TW_USE_EXTERNAL_STORAGE,0);
++        DataManager::SetValue(TW_NAS_USE_AS_STORAGE,0);
++    }
+     return true;
+ }
+ bool NasManager::SelectAsStorage() {
+@@ -331,11 +381,16 @@ bool NasManager::SelectAsStorage() {
+     DataManager::SetValue(TW_NAS_STATUS_TEXT,"NAS selected as current storage");
+     return true;
+ }
++bool NasManager::IsConnected() {
++    ReapChild();
++    Stats stats;
++    return IsMounted() && ReadStats(stats,false) && stats.connected;
++}
+ bool NasManager::RefreshStatus() {
++    ReapChild();
+     bool mounted=IsMounted();
+     DataManager::SetValue(TW_NAS_MOUNTED,mounted?1:0);
+-    Stats stats;
+-    if (mounted && ReadStats(stats,false) && !stats.connected) {
++    if (mounted && !IsConnected()) {
+         DataManager::SetValue(TW_NAS_STATUS_TEXT,"NAS connection lost. Disconnect and reconnect; cached files are preserved.");
+         return true;
+     }
+diff --git a/nas/NasManager.hpp b/nas/NasManager.hpp
+index fb5cd45..9951fe1 100644
+--- a/nas/NasManager.hpp
++++ b/nas/NasManager.hpp
+@@ -12,6 +12,8 @@ public:
+     static const std::string Mount_Point, Config_Dir, Config_File, Cache_Dir, Log_File, Native_Binary;
+     static bool IsFuseAvailable();
+     static bool IsMounted();
++    // Mounted, the helper is running and its server connection is usable.
++    static bool IsConnected();
+     static bool Mount();
+     static bool Unmount();
+     static bool SelectAsStorage();
+diff --git a/nas/native/filesystem.c b/nas/native/filesystem.c
+index 4b6e927..692f427 100644
+--- a/nas/native/filesystem.c
++++ b/nas/native/filesystem.c
+@@ -103,6 +103,8 @@ static int timed_##name params { \
+         rc==-ENETUNREACH || rc==-EHOSTUNREACH || rc==-ENOTCONN || rc==-ECONNABORTED)) lost=-ENOTCONN; \
+     if (lost) { \
+         fs.offline=1;nf_log(fs.config,"NAS connection lost; reconnect to resume access",lost);status_update(1); \
++        /* statfs must not keep advertising the capacity of a lost share. */ \
++        pthread_mutex_lock(&space_mutex);memset(&fs.space,0,sizeof(fs.space));pthread_mutex_unlock(&space_mutex); \
+         return rc<0 ? rc : lost; \
+     } \
+     return rc; \
+diff --git a/nas/native/main.c b/nas/native/main.c
+index 7c80f25..c9d73d7 100644
+--- a/nas/native/main.c
++++ b/nas/native/main.c
+@@ -2,6 +2,7 @@
+ #include "netfs.h"
+ #include <errno.h>
+ #include <fcntl.h>
++#include <signal.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -113,6 +114,9 @@ static int list_entry(void *opaque, const char *name, const struct stat *st) {
+     return 0;
+ }
+ int main(int argc, char **argv) {
++    /* A server that drops the connection must show up as a write error, not
++     * end the helper. libfuse only ignores SIGPIPE once the mount is running. */
++    signal(SIGPIPE, SIG_IGN);
+     const char *command = argc > 1 ? argv[1] : "";
+     const char *config_path = NULL, *mountpoint = NULL, *share = NULL, *path = NULL;
+     for (int i = 2; i < argc; ++i) {
+diff --git a/partitions.hpp b/partitions.hpp
+index 4d7ac5e..0fe80ab 100644
+--- a/partitions.hpp
++++ b/partitions.hpp
+@@ -185,6 +185,7 @@ public:
+ 	std::string Get_Display_Name();                                           // Get the display name in the gui for the partition
+ 	bool Is_SlotSelect();                                                     // Return whether the partition is a slot partition or not
+ 	bool Get_Super_Status();						  // Returns true if partition is a super volume mounted partitions
++	string Get_Storage_Path() { return Storage_Path; }				  // Path backups and ZIPs use on this storage
+ 	string Get_Mount_Point();						  // Return Mount_Point or directory the current partition is mounted on
+ 	void Set_Can_Be_Backed_Up(bool val);					  // Update whether the partition can be backed up or not
+ 	void Set_Can_Be_Wiped(bool val);					  // Update whether the partition can be wiped or not
