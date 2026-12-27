@@ -18,4 +18,5 @@ PRODUCT_DEVICE := ef60
 PRODUCT_NAME := twrp_ef60
 PRODUCT_BRAND := VEGA
 PRODUCT_MODEL := IM-A900
-PRODUCT_MANUFACTURER := Pantech
+# The spelling of the ROM: the fingerprint matcher keys its templates with it.
+PRODUCT_MANUFACTURER := PANTECH
