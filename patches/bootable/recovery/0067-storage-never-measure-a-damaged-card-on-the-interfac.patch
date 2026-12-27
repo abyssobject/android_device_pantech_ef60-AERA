@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: abyssobject <42962665+abyssobject@users.noreply.github.com>
 Date: Sun, 27 Dec 2026 21:07:48 +0900
-Subject: [PATCH 67/67] storage: never measure a damaged card on the interface
+Subject: [PATCH 67/68] storage: never measure a damaged card on the interface
  thread
 
 A FAT card with an unreadable FAT sector makes every statfs rescan the

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: abyssobject <42962665+abyssobject@users.noreply.github.com>
 Date: Sun, 27 Dec 2026 08:04:48 +0900
-Subject: [PATCH 62/67] recorder: read back the framebuffer in bulk rows
+Subject: [PATCH 62/68] recorder: read back the framebuffer in bulk rows
 
 Presented buffers are write-combined; also consume a pending ack before dropping a frame.
 
