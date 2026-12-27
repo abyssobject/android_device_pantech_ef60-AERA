@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: abyssobject <42962665+abyssobject@users.noreply.github.com>
 Date: Sat, 26 Dec 2026 13:28:03 +0900
-Subject: [PATCH 57/66] crypto: set post.decrypt.modules without post-decrypt
+Subject: [PATCH 57/67] crypto: set post.decrypt.modules without post-decrypt
  modules
 
 Nothing set it for FBE data then, so device hooks and the fingerprint helper never started.

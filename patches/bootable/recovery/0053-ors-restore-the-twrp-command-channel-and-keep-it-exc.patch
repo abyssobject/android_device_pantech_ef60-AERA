@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: abyssobject <42962665+abyssobject@users.noreply.github.com>
 Date: Sat, 26 Dec 2026 12:08:08 +0900
-Subject: [PATCH 53/66] ors: restore the twrp command channel and keep it
+Subject: [PATCH 53/67] ors: restore the twrp command channel and keep it
  exclusive
 
 Without a reader the twrp command waited forever. Commands are serialised against each other and the UI, and long lines are no longer split into a second command. Also fixes the recents edge gesture in engine.cpp.

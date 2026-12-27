@@ -1,0 +1,350 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: abyssobject <42962665+abyssobject@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 21:07:48 +0900
+Subject: [PATCH 67/67] storage: never measure a damaged card on the interface
+ thread
+
+A FAT card with an unreadable FAT sector makes every statfs rescan the
+table and fail with EIO after seconds. The PC link poll measured every
+storage every 2 s on the interface thread, so the screen and the power
+key stopped responding. Storage space is now measured off the interface
+thread with a bounded wait, and a mount that returns EIO is not queried
+again until it is remounted.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ aera_remote/pc_connection.cpp           |  25 ++--
+ aeraui/include/aeraui/storage_space.hpp | 150 ++++++++++++++++++++++++
+ aeraui/platform/aera_backend.cpp        |  10 +-
+ aeraui/scenes/home_scene.cpp            |   7 +-
+ aeraui/scenes/tool_scene.cpp            |   7 +-
+ partition.cpp                           |  10 ++
+ 6 files changed, 190 insertions(+), 19 deletions(-)
+ create mode 100644 aeraui/include/aeraui/storage_space.hpp
+
+diff --git a/aera_remote/pc_connection.cpp b/aera_remote/pc_connection.cpp
+index f314ee6..64154d9 100644
+--- a/aera_remote/pc_connection.cpp
++++ b/aera_remote/pc_connection.cpp
+@@ -6,6 +6,7 @@
+ #include "pc_terminal.hpp"
+ #include "../aera_flash_log.hpp"
+ #include "../aeraui/features/backup/app_vault.hpp"
++#include "../aeraui/include/aeraui/storage_space.hpp"
+ 
+ #ifdef OF_ENABLE_WLAN
+ #include <algorithm>
+@@ -2676,13 +2677,15 @@ void RefreshPlatformInfo() {
+ #ifndef AERA_PC_HOST_TEST
+     if (!aeraui::RecoveryBackupPathReady(path)) return;
+ #endif
+-    char canonical[4096]; struct statvfs filesystem{}; struct statfs type{};
+-    if (!realpath(path.c_str(), canonical) || !strcmp(canonical, "/") ||
+-        statvfs(canonical, &filesystem) != 0 || (filesystem.f_flag & ST_RDONLY) ||
+-        statfs(canonical, &type) != 0 || type.f_type == 0x01021994 || type.f_type == 0x858458f6 ||
++    char canonical[4096];
++    if (!realpath(path.c_str(), canonical) || !strcmp(canonical, "/")) return;
++    // Runs on the UI thread: never wait for slow or damaged media here.
++    const auto capacity = aera::QueryStorageSpace(canonical);
++    if (!capacity.valid || (capacity.space.f_flag & ST_RDONLY) ||
++        capacity.type == 0x01021994 || capacity.type == 0x858458f6 ||
+         !roots.insert(canonical).second) return;
+     Json::Value storage; storage["name"] = name; storage["path"] = canonical;
+-    storage["free"] = Json::UInt64(uint64_t(filesystem.f_bavail) * filesystem.f_frsize);
++    storage["free"] = Json::UInt64(uint64_t(capacity.space.f_bavail) * capacity.space.f_frsize);
+     info["storages"].append(storage);
+   };
+   info["transfer_storage"] = Json::Value();
+@@ -2733,11 +2736,13 @@ void CleanupOldTransfers() {
+   const bool locked = aeraui::RecoveryDataLocked();
+   std::set<std::string> roots;
+   auto add = [&](const std::string &path) {
+-    char canonical[4096]; struct statvfs filesystem{}; struct statfs type{};
+-    if (realpath(path.c_str(), canonical) && strcmp(canonical, "/") &&
+-        (!locked || (strcmp(canonical, "/data") && strncmp(canonical, "/data/", 6))) &&
+-        statvfs(canonical, &filesystem) == 0 && !(filesystem.f_flag & ST_RDONLY) &&
+-        statfs(canonical, &type) == 0 && type.f_type != 0x01021994 && type.f_type != 0x858458f6)
++    char canonical[4096];
++    if (!realpath(path.c_str(), canonical) || !strcmp(canonical, "/") ||
++        (locked && (!strcmp(canonical, "/data") || !strncmp(canonical, "/data/", 6))))
++      return;
++    const auto capacity = aera::QueryStorageSpace(canonical);
++    if (capacity.valid && !(capacity.space.f_flag & ST_RDONLY) &&
++        capacity.type != 0x01021994 && capacity.type != 0x858458f6)
+       roots.insert(canonical);
+   };
+   if (!locked) add(aeraui::RecoveryStorage());
+diff --git a/aeraui/include/aeraui/storage_space.hpp b/aeraui/include/aeraui/storage_space.hpp
+new file mode 100644
+index 0000000..d5e291f
+--- /dev/null
++++ b/aeraui/include/aeraui/storage_space.hpp
+@@ -0,0 +1,150 @@
++// Storage capacity queries that never stall the caller on slow or damaged media.
++//
++// statfs() on vfat walks the whole FAT until it succeeds once. On a card with an
++// unreadable FAT sector every call takes seconds, fails with EIO and caches
++// nothing, so a periodic query from the UI thread freezes the screen.
++#pragma once
++
++#include <errno.h>
++#include <limits.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/statvfs.h>
++#include <sys/vfs.h>
++
++#include <chrono>
++#include <condition_variable>
++#include <map>
++#include <mutex>
++#include <string>
++#include <thread>
++
++namespace aera {
++
++struct StorageSpace {
++  bool valid = false;  // space and type hold the result of a successful query
++  int error = 0;       // errno of the last failed query
++  struct statvfs space {};
++  long type = 0;  // statfs f_type
++};
++
++namespace storage_space_detail {
++
++struct Entry {
++  StorageSpace result;
++  std::chrono::steady_clock::time_point updated{};
++  bool running = false;
++  bool damaged = false;  // EIO: not queried again until the volume is remounted
++};
++
++struct State {
++  std::mutex lock;
++  std::condition_variable done;
++  std::map<int, Entry> mounts;  // keyed by mount id, which changes on every mount
++};
++
++// Leaked on purpose: a query thread may still be running at process exit.
++inline State &Get() {
++  static State *state = new State;
++  return *state;
++}
++
++// Mount id of the filesystem holding path, or -1. Reads no filesystem data.
++inline int MountId(const std::string &path) {
++  char canonical[PATH_MAX];
++  if (!realpath(path.c_str(), canonical)) return -1;
++  FILE *file = fopen("/proc/self/mountinfo", "re");
++  if (!file) return -1;
++  char line[4096], point[PATH_MAX];
++  int best = -1;
++  size_t best_length = 0;
++  while (fgets(line, sizeof(line), file)) {
++    int id = 0;
++    if (sscanf(line, "%d %*d %*s %*s %4095s", &id, point) != 2) continue;
++    const size_t length = strlen(point);
++    const bool covers = !strcmp(point, "/") ||
++        (!strncmp(canonical, point, length) &&
++         (canonical[length] == '/' || canonical[length] == '\0'));
++    // Later entries are mounted over earlier ones with the same mount point.
++    if (covers && length >= best_length) { best = id; best_length = length; }
++  }
++  fclose(file);
++  return best;
++}
++
++inline StorageSpace Measure(const std::string &path) {
++  StorageSpace result;
++  struct statfs type {};
++  if (statvfs(path.c_str(), &result.space) != 0 || statfs(path.c_str(), &type) != 0) {
++    result.error = errno;
++    return result;
++  }
++  result.type = type.f_type;
++  result.valid = true;
++  return result;
++}
++
++inline void Store(Entry *entry, const std::string &path, const StorageSpace &result) {
++  if (result.error == EIO && !entry->damaged) {
++    fprintf(stdout, "E:Storage '%s' returns I/O errors; not querying it again until remounted\n",
++            path.c_str());
++    fflush(stdout);
++    entry->damaged = true;
++  }
++  entry->result = result;
++  entry->updated = std::chrono::steady_clock::now();
++}
++
++}  // namespace storage_space_detail
++
++// Returns the latest known capacity of path. A healthy volume answers at once;
++// a slow one is measured in the background and reports its previous value.
++inline StorageSpace QueryStorageSpace(const std::string &path) {
++  namespace detail = storage_space_detail;
++  const int mount = detail::MountId(path);
++  if (mount < 0) return detail::Measure(path);
++  auto &state = detail::Get();
++  std::unique_lock<std::mutex> guard(state.lock);
++  auto &entry = state.mounts[mount];  // std::map keeps the reference valid
++  const auto age = std::chrono::steady_clock::now() - entry.updated;
++  if (!entry.running && !entry.damaged && age >= std::chrono::seconds(1)) {
++    entry.running = true;
++    std::thread([mount, path] {
++      const auto result = detail::Measure(path);
++      auto &shared = detail::Get();
++      std::lock_guard<std::mutex> lock(shared.lock);
++      auto &target = shared.mounts[mount];
++      detail::Store(&target, path, result);
++      target.running = false;
++      shared.done.notify_all();
++    }).detach();
++    state.done.wait_for(guard, std::chrono::milliseconds(200), [&] { return !entry.running; });
++  }
++  return entry.result;
++}
++
++// For callers that need a fresh synchronous value: skip volumes already known
++// to be unreadable, and record new I/O errors.
++inline bool StorageDamaged(const std::string &path) {
++  namespace detail = storage_space_detail;
++  const int mount = detail::MountId(path);
++  auto &state = detail::Get();
++  std::lock_guard<std::mutex> guard(state.lock);
++  const auto found = state.mounts.find(mount);
++  return found != state.mounts.end() && found->second.damaged;
++}
++
++inline void NoteStorageError(const std::string &path, int error) {
++  namespace detail = storage_space_detail;
++  if (error != EIO) return;
++  const int mount = detail::MountId(path);
++  if (mount < 0) return;
++  StorageSpace result;
++  result.error = error;
++  auto &state = detail::Get();
++  std::lock_guard<std::mutex> guard(state.lock);
++  detail::Store(&state.mounts[mount], path, result);
++}
++
++}  // namespace aera
+diff --git a/aeraui/platform/aera_backend.cpp b/aeraui/platform/aera_backend.cpp
+index 9c5598e..9ea1b78 100644
+--- a/aeraui/platform/aera_backend.cpp
++++ b/aeraui/platform/aera_backend.cpp
+@@ -3,6 +3,7 @@
+ #include <aeraui/backend.hpp>
+ #include "aeraui/features/plugin_api/activity.hpp"
+ #include <aeraui/screen_timeout.hpp>
++#include <aeraui/storage_space.hpp>
+ #include "../../aera_remote/backup_cancel.hpp"
+ #include "../../aera_flash_log.hpp"
+ #include "../../twrpinstall/splash_preservation.hpp"
+@@ -1117,9 +1118,12 @@ std::vector<BackupStorage> RecoveryBackupStorages() {
+     const std::string identity = realpath(volume.path.c_str(), canonical) ? canonical : volume.path;
+     if (!seen.insert(identity).second) continue;
+     const bool mounted = network ? nas.mounted : part->Is_Mounted();
+-    struct statvfs info{};
+-    const uint64_t free = mounted && statvfs(volume.path.c_str(), &info) == 0
+-        ? uint64_t(info.f_bavail) * info.f_frsize : 0;
++    uint64_t free = 0;
++    if (mounted) {
++      // Called from the UI thread: never wait for slow or damaged media here.
++      const auto capacity = aera::QueryStorageSpace(volume.path);
++      if (capacity.valid) free = uint64_t(capacity.space.f_bavail) * capacity.space.f_frsize;
++    }
+     result.push_back({volume.name, volume.path, mounted, free});
+   }
+   return result;
+diff --git a/aeraui/scenes/home_scene.cpp b/aeraui/scenes/home_scene.cpp
+index 066d94e..0af4765 100644
+--- a/aeraui/scenes/home_scene.cpp
++++ b/aeraui/scenes/home_scene.cpp
+@@ -17,6 +17,7 @@
+ #include <set>
+ #include <thread>
+ #include <vector>
++#include "aeraui/storage_space.hpp"
+ #include "file_manager.hpp"
+ #include "phone_keyboard.hpp"
+ #include "picture_decode.hpp"
+@@ -2859,11 +2860,11 @@ void Populate(Files *state) {
+     else
+       ++iterator;
+   }
+-  struct statvfs storage{};
++  const auto storage = aera::QueryStorageSpace(state->directory);
+   std::string capacity;
+-  if (statvfs(state->directory.c_str(), &storage) == 0)
++  if (storage.valid)
+     capacity = i18n::Format("%s available",
+-        Size(static_cast<uint64_t>(storage.f_bavail) * storage.f_frsize).c_str());
++        Size(static_cast<uint64_t>(storage.space.f_bavail) * storage.space.f_frsize).c_str());
+   if (RecoveryDataLocked()) capacity = "Internal storage is locked";
+   i18n::BindLabel(state->storage_label, capacity.c_str());
+   std::string summary = !error
+diff --git a/aeraui/scenes/tool_scene.cpp b/aeraui/scenes/tool_scene.cpp
+index 14ec691..a492092 100644
+--- a/aeraui/scenes/tool_scene.cpp
++++ b/aeraui/scenes/tool_scene.cpp
+@@ -3,6 +3,7 @@
+ #include "scene.hpp"
+ #include "lock_credential.hpp"
+ #include "aeraui/screen_timeout.hpp"
++#include "aeraui/storage_space.hpp"
+ #include "phone_keyboard.hpp"
+ #include "picture_decode.hpp"
+ #include "file_manager.hpp"
+@@ -1113,11 +1114,11 @@ void BuildPartitions(Tools *state) {
+     lv_obj_set_pos(storage, 64, landscape ? 610 : 732);
+     lv_obj_set_size(storage, landscape ? 470 : controls.left_width, 104);
+     std::string storage_text = RecoveryStorage();
+-    struct statvfs capacity{};
+-    if (statvfs(storage_text.c_str(), &capacity) == 0)
++    const auto capacity = aera::QueryStorageSpace(storage_text);
++    if (capacity.valid)
+       storage_text = i18n::Format(
+           "%s / %s free", storage_text.c_str(),
+-          Size(uint64_t(capacity.f_bavail) * capacity.f_frsize).c_str());
++          Size(uint64_t(capacity.space.f_bavail) * capacity.space.f_frsize).c_str());
+     auto *path = Label(state->screen, storage_text.c_str(), &lv_font_montserrat_24, kMuted);
+     lv_obj_set_pos(path, 80, landscape ? 735 : 862);
+     lv_obj_set_width(path, landscape ? 940 : ContentWidth(state->screen) - 20);
+diff --git a/partition.cpp b/partition.cpp
+index 9700451..753ef52 100644
+--- a/partition.cpp
++++ b/partition.cpp
+@@ -84,6 +84,7 @@ extern "C" {
+ #include <sparse_format.h>
+ #include "progresstracking.hpp"
+ #include "runtime_ram/partition_size.hpp"
++#include "aeraui/include/aeraui/storage_space.hpp"
+ 
+ #define CRYPT_FOOTER_OFFSET 0x4000
+ 
+@@ -1471,7 +1472,12 @@ bool TWPartition::Get_Size_Via_statfs(bool Display_Error) {
+ 	if (!Mount(Display_Error))
+ 		return false;
+ 
++	// A volume with unreadable metadata stalls every query for seconds
++	if (aera::StorageDamaged(Mount_Point))
++		return false;
++
+ 	if (statfs(Local_Path.c_str(), &st) != 0) {
++		aera::NoteStorageError(Mount_Point, errno);
+ 		if (!Removable) {
+ 			if (Display_Error)
+ 				LOGERR("Unable to statfs '%s'\n", Local_Path.c_str());
+@@ -1496,6 +1502,10 @@ bool TWPartition::Get_Size_Via_df(bool Display_Error) {
+ 	if (!Mount(Display_Error))
+ 		return false;
+ 
++	// df asks the same question as statfs
++	if (aera::StorageDamaged(Mount_Point))
++		return false;
++
+ 	min_len = Actual_Block_Device.size() + 2;
+ 	sprintf(command, "df %s > /tmp/dfoutput.txt", Mount_Point.c_str());
+ 	TWFunc::Exec_Cmd(command);

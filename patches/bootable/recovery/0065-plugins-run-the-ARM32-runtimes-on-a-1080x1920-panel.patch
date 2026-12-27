@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: abyssobject <42962665+abyssobject@users.noreply.github.com>
 Date: Sun, 27 Dec 2026 08:04:48 +0900
-Subject: [PATCH 65/66] plugins: run the ARM32 runtimes on a 1080x1920 panel
+Subject: [PATCH 65/67] plugins: run the ARM32 runtimes on a 1080x1920 panel
 
 ARM loader path and jail policy, C.UTF-8 for the Java engine, frame height as a board option, touches on sheets above web pages, and worker failures shown instead of a stuck start screen.
 
