@@ -45,3 +45,12 @@ on property:init.svc.recovery=stopped && property:sys.usb.config=mtp,adb
     setprop sys.usb.ffs.mtp.ready 0
     setprop sys.usb.config none
     setprop sys.usb.config adb
+
+# A recovery that dies while a sideload is starting or ending leaves the gadget unbound or
+# owned by the dead minadbd; bring adb back for the restarted recovery.
+on property:init.svc.recovery=restarting && property:sys.usb.config=none
+    setprop sys.usb.config adb
+
+on property:init.svc.recovery=restarting && property:sys.usb.config=sideload
+    setprop sys.usb.config none
+    setprop sys.usb.config adb
