@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: abyssobject <42962665+abyssobject@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 09:20:34 +0900
+Subject: [PATCH] adbd: do not wait for an mdnsd that init refuses to start
+
+Recovery ships no mdnsd service. The 5 s wait held back the TLS listener past the 5 s AERA waits for it, so fastbootd always fell back to USB instead of the Wi-Fi tunnel.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ daemon/mdns.cpp | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/daemon/mdns.cpp b/daemon/mdns.cpp
+index 7a4839b..3f5d0a0 100644
+--- a/daemon/mdns.cpp
++++ b/daemon/mdns.cpp
+@@ -48,9 +48,10 @@ void start_mdnsd() {
+         return;
+     }
+ 
+-    android::base::SetProperty("ctl.start", "mdnsd");
+-
+-    if (! android::base::WaitForProperty("init.svc.mdnsd", "running", 5s)) {
++    // init refuses to start a service it does not have (recovery ships no
++    // mdnsd): waiting for it would only hold back the TLS listener.
++    if (!android::base::SetProperty("ctl.start", "mdnsd") ||
++        !android::base::WaitForProperty("init.svc.mdnsd", "running", 5s)) {
+         LOG(ERROR) << "Could not start mdnsd.";
+     }
+ }

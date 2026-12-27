@@ -8,3 +8,4 @@ external/lvgl 626794146201c14eb70e030ae188fcaa6c7d376f 1
 external/libfuse d367922df665acde347e3824d22cbde2aedf4139 1
 external/libsmb2 d2e53b65d3c19775f3651b30dd4cad582a4c6f2b 3
 external/toybox e21e76d30fa15996188b79affbc25cfd0c13deff 1
+packages/modules/adb 4a449e9803a41735728de2f04292e97120dc8c0b 1
