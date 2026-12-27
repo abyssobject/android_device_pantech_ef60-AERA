@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: abyssobject <42962665+abyssobject@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 00:05:03 +0900
-Subject: [PATCH 68/68] sideload: keep SIGPIPE ignored after the minadbd
+Subject: [PATCH 68/69] sideload: keep SIGPIPE ignored after the minadbd
  session
 
 The recovery ignores SIGPIPE for its whole life, but the sideload code reset it to SIG_DFL. The next write to the 'twrp sideload' client, gone since adbd restarted, killed the recovery and left the USB gadget unbound.

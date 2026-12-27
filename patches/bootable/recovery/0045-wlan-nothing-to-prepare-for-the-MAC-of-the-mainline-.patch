@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: ef60-port <ef60-port@localhost>
 Date: Fri, 25 Dec 2026 20:58:57 +0900
-Subject: [PATCH 45/68] wlan: nothing to prepare for the MAC of the mainline
+Subject: [PATCH 45/69] wlan: nothing to prepare for the MAC of the mainline
  wcn36xx driver
 
 It does not read WCNSS_qcom_cfg.ini, so every start logged 'stable MAC

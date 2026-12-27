@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: abyssobject <42962665+abyssobject@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 00:28:39 +0900
+Subject: [PATCH 69/69] sideload: wait for the pending USB configuration before
+ clearing it
+
+Disable_MTP() returns before init has applied its "adb". twrp_sideload() read the old sys.usb.state "none", did not stop adbd, adbd started afterwards and held the FunctionFS endpoint: minadbd failed with ESRCH and sideload never appeared on USB.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ twrpinstall/adb_install.cpp | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/twrpinstall/adb_install.cpp b/twrpinstall/adb_install.cpp
+index a45c7a5..70b95fd 100755
+--- a/twrpinstall/adb_install.cpp
++++ b/twrpinstall/adb_install.cpp
+@@ -427,13 +427,22 @@ int twrp_sideload(const char* install_file,
+                   Device::BuiltinAction* reboot_action,
+                   const SideloadProgressCallback& progress_callback) {
+ 
++  // sys.usb.state lags behind the requested configuration: Disable_MTP() returns before init has
++  // applied its "adb". Judged by the old state, adbd would not be stopped, would start afterwards
++  // and keep the FunctionFS endpoint that minadbd needs. Let the pending change finish first.
++  const std::string requested = android::base::GetProperty("sys.usb.config", "none");
++  if (requested != "sideload" &&
++      !android::base::WaitForProperty("sys.usb.state", requested, std::chrono::seconds(10))) {
++    LOG(WARNING) << "USB configuration " << requested << " was not applied";
++  }
++
+   // Save the usb state to restore after the sideload operation.
+   std::string usb_state = android::base::GetProperty("sys.usb.state", "none");
+   // A prior interrupted session must never be restored without a minadbd
+   // owner. RecoveryRunSideload will restore MTP separately when necessary.
+   if (usb_state == "sideload") usb_state = "adb";
+   // Clean up state and stop adbd.
+-  if (usb_state != "none" && !SetUsbConfig("none")) {
++  if ((usb_state != "none" || requested != "none") && !SetUsbConfig("none")) {
+     LOG(ERROR) << "Failed to clear USB config";
+     sideload_cancel_requested.store(false, std::memory_order_release);
+     return INSTALL_ERROR;

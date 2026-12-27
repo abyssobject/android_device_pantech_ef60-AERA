@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: abyssobject <42962665+abyssobject@users.noreply.github.com>
 Date: Sun, 27 Dec 2026 08:04:48 +0900
-Subject: [PATCH 60/68] minui: keep the position of a contact that lands where
+Subject: [PATCH 60/69] minui: keep the position of a contact that lands where
  the last one was
 
 The kernel does not repeat unchanged ABS_MT values, also after reopening the device.

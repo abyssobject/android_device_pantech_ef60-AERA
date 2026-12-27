@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: abyssobject <42962665+abyssobject@users.noreply.github.com>
 Date: Sun, 27 Dec 2026 08:04:48 +0900
-Subject: [PATCH 61/68] appvault: work on ARM32 recovery user data
+Subject: [PATCH 61/69] appvault: work on ARM32 recovery user data
 
 Add the user data view the vault reads apps from.
 
