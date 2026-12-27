@@ -1,0 +1,20 @@
+// tinyalsa/: external/tinyalsa of AOSP (BSD, see tinyalsa/NOTICE); the AERA tree has no copy.
+cc_binary {
+    name: "aera-audio-bridge",
+    recovery: true,
+    srcs: [
+        "aera_audio_bridge.c",
+        "tinyalsa/mixer.c",
+        "tinyalsa/mixer_hw.c",
+        "tinyalsa/mixer_plugin.c",
+        "tinyalsa/pcm.c",
+        "tinyalsa/pcm_hw.c",
+        "tinyalsa/pcm_plugin.c",
+        "tinyalsa/snd_utils.c",
+    ],
+    local_include_dirs: ["tinyalsa/include"],
+    stl: "none",
+    c_std: "gnu11",
+    cflags: ["-Wall", "-Wno-unused-parameter", "-Wno-unused-function"],
+    shared_libs: ["libdl"],
+}

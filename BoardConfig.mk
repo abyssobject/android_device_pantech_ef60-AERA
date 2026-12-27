@@ -201,6 +201,11 @@ RECOVERY_BINARY_SOURCE_FILES += \
     $(TARGET_OUT_EXECUTABLES)/aera-cellular-provider \
     $(TARGET_OUT_EXECUTABLES)/ef60-rmtfs
 
+# Sound of the plugins: the bridge AERA looks for before its silent one (audio/), and
+# recovery/root/system/bin/ef60-audio-up.sh, which starts the DSP of the sound card.
+TARGET_RECOVERY_DEVICE_MODULES += aera-audio-bridge
+RECOVERY_BINARY_SOURCE_FILES += $(TARGET_OUT_EXECUTABLES)/aera-audio-bridge
+
 # mkbootimg.mk packs the runtime itself:the decoder of its branch filter goes into the
 # bootstrap (bootable/recovery/runtime_compression).
 TARGET_RECOVERY_DEVICE_MODULES += aera-unbcj

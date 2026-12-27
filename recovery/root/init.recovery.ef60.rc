@@ -16,6 +16,16 @@ on boot
     write /sys/module/ef60_bootguard/parameters/armed 0
     write /sys/devices/platform/soc/f9965000.i2c/i2c-3/3-0032/boot_rainbow 0
 
+on boot
+    start ef60_audio_up
+
+service ef60_audio_up /system/bin/sh /system/bin/ef60-audio-up.sh
+    user root
+    group root
+    seclabel u:r:recovery:s0
+    disabled
+    oneshot
+
 # The GPU microcode is not part of this image: the recovery copies it from the installed ROM.
 on early-init
     write /sys/module/firmware_class/parameters/path /vendor/firmware
