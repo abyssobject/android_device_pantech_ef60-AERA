@@ -1,4 +1,4 @@
-bootable/recovery 1cabc50919d2587ba986f679f946f52963130fc1 65
+bootable/recovery 1cabc50919d2587ba986f679f946f52963130fc1 66
 system/vold 991a8f982acee148e333ed6622978fa0f1a35d1f 7
 system/sepolicy 9641d92817ae79b2d4cd02dfe5c24de7de2014b4 1
 system/core 245ef44aed792314f45f58421a6c5c5fb7c06909 1
@@ -9,3 +9,5 @@ external/libfuse d367922df665acde347e3824d22cbde2aedf4139 1
 external/libsmb2 d2e53b65d3c19775f3651b30dd4cad582a4c6f2b 3
 external/toybox e21e76d30fa15996188b79affbc25cfd0c13deff 1
 packages/modules/adb 4a449e9803a41735728de2f04292e97120dc8c0b 1
+build/soong 6dc77879464584ef3f178cae622134ed0bf19e1e 1
+build/make ee2c190b1387f8db94c958ce0aea81773294688c 1

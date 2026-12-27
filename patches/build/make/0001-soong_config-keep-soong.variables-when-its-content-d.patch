@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: abyssobject <42962665+abyssobject@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 10:36:29 +0900
+Subject: [PATCH] soong_config: keep soong.variables when its content did not
+ change
+
+Moving the temporary file over it on every run gave it a new time stamp, and
+soong_ui analyzed the whole tree again for builds with no change.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ core/soong_config.mk | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/core/soong_config.mk b/core/soong_config.mk
+index da11b69..cb32f3d 100644
+--- a/core/soong_config.mk
++++ b/core/soong_config.mk
+@@ -605,7 +605,9 @@ $(call json_end)
+ 
+ $(file >$(SOONG_VARIABLES).tmp,$(json_contents))
+ 
+-$(shell mv $(SOONG_VARIABLES).tmp $(SOONG_VARIABLES);)
++# Replace the file only when it changed: a new time stamp alone makes soong_ui
++# analyze the whole tree again.
++$(shell if cmp -s $(SOONG_VARIABLES).tmp $(SOONG_VARIABLES); then rm $(SOONG_VARIABLES).tmp; else mv $(SOONG_VARIABLES).tmp $(SOONG_VARIABLES); fi)
+ 
+ include $(BUILD_SYSTEM)/soong_extra_config.mk
+ 

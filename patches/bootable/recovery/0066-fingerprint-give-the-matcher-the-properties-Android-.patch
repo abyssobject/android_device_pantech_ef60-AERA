@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: abyssobject <42962665+abyssobject@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 10:36:29 +0900
+Subject: [PATCH 66/66] fingerprint: give the matcher the properties Android's
+ service sees
+
+The legacy helper stands in for the fingerprint HAL service but runs where the
+serial number is readable. A matcher that mixes device properties into the key
+of its template files then derives another key than in Android and loads no
+finger. Hide what SELinux keeps from a fingerprint HAL.
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ aeraui/Android.bp                             |  2 ++
+ .../security/fingerprint_legacy_client.c      | 22 +++++++++++++++++++
+ 2 files changed, 24 insertions(+)
+
+diff --git a/aeraui/Android.bp b/aeraui/Android.bp
+index 08fd429..908b40f 100644
+--- a/aeraui/Android.bp
++++ b/aeraui/Android.bp
+@@ -253,6 +253,8 @@ cc_binary {
+     name: "aera-fingerprint-legacy",
+     srcs: ["features/security/fingerprint_legacy_client.c"],
+     cflags: ["-Wall", "-Wextra", "-Werror"],
++    // The matcher is opened at run time and must bind to the helper's property reader.
++    ldflags: ["-Wl,--export-dynamic-symbol=__system_property_get"],
+     header_libs: ["libhardware_headers"],
+     shared_libs: ["libdl", "liblog"],
+ }
+diff --git a/aeraui/features/security/fingerprint_legacy_client.c b/aeraui/features/security/fingerprint_legacy_client.c
+index a5ba32a..14dadc4 100644
+--- a/aeraui/features/security/fingerprint_legacy_client.c
++++ b/aeraui/features/security/fingerprint_legacy_client.c
+@@ -32,6 +32,28 @@
+ #define SYSTEM_ID 1000  // AID_SYSTEM: the identity the Android service runs as
+ #define MAX_IDS 32
+ 
++// This process stands in for Android's fingerprint service, so the module and its
++// matcher must see the properties that service sees. Android's SELinux policy does
++// not let a fingerprint HAL read these; a matcher that mixes device properties into
++// the key of its template files then skips them. Reading them here would give a
++// different key, and none of the fingers enrolled in Android could be loaded.
++// Defined in the executable, so it also serves the libraries opened later.
++int __system_property_get(const char* name, char* value) {
++  static const char* const hidden[] = {"ro.serialno", "ro.boot.serialno",
++                                       "ro.product.locale.region"};
++  static int (*next)(const char*, char*);
++  for (size_t i = 0; i < sizeof(hidden) / sizeof(hidden[0]); ++i) {
++    if (!strcmp(name, hidden[i])) {
++      value[0] = '\0';
++      return 0;
++    }
++  }
++  if (!next) next = (int (*)(const char*, char*))dlsym(RTLD_NEXT, "__system_property_get");
++  if (next) return next(name, value);
++  value[0] = '\0';
++  return 0;
++}
++
+ static atomic_bool stopping;
+ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+ static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;

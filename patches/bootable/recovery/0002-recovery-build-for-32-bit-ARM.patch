@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: ef60-port <ef60-port@localhost>
 Date: Fri, 25 Dec 2026 12:16:32 +0900
-Subject: [PATCH 02/65] recovery: build for 32-bit ARM
+Subject: [PATCH 02/66] recovery: build for 32-bit ARM
 
 Widths differ on 32-bit bionic: rlim_t and off_t are 32 bits, mode_t is 16 bits. Use the 64-bit limit and file calls where the values are 64 bits (log offsets, download and jail file size limits), convert stat modes explicitly and compare counts with matching types.
 
